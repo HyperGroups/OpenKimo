@@ -125,6 +125,24 @@ _BROWSER_HEADERS = {
 
 ---
 
+### 8. 前端构建失败：`Cannot find module '@/lib/...'`（`kimi-cli/web/src/lib` 缺失）
+
+**现象**：在 `kimi-cli/web` 执行 `npm run build`，或构建 `Dockerfile.gateway` 的 web-builder 阶段时，大量 **TS2307**，找不到 `@/lib/utils`、`@/lib/api/*` 等。
+
+**根因**：`@/` 映射到 `kimi-cli/web/src/`。其中 **`src/lib/`** 含手写模块（`utils.ts`、`auth.ts`、`apiClient.ts`、`version.ts`）以及 **OpenAPI 生成的 `src/lib/api/`**。若该目录不存在，构建必失败。
+
+另：仓库根目录 **`.gitignore`** 曾使用无锚定的 **`lib/`**，会匹配仓库内 **任意路径**下名为 `lib` 的目录，导致 **`kimi-cli/web/src/lib/`** 被 Git 忽略、无法提交克隆后缺失。
+
+**修复**：
+
+1. 将忽略规则收窄为仅在仓库根目录的 **`/lib/`**、**`/lib64/`**（或对 `kimi-cli/web/src/lib` 使用 `!` 反选规则）。
+2. 从上游 **`kimi-cli`**（如 `MoonshotAI/kimi-cli`）或与本仓库同源的 **`kimi-cli`** 拷贝中同步 **`web/src/lib`** 至本仓库的 **`kimi-cli/web/src/lib`**。
+3. 仅重建 API 客户端时：在 `kimi-cli/web` 运行 **`npm run generate`**（需可访问的网关 **`/openapi.json`**，或使用已提交的 **`openapi.json`** 配合 openapi-generator）。
+
+详细说明见仓库根目录 **[`AGENTS.md`](../AGENTS.md)**（面向智能体与自动化）。
+
+---
+
 ## 架构变更摘要
 
 ### 新增文件
