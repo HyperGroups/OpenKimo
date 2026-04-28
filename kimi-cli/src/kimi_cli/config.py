@@ -18,7 +18,7 @@ from tomlkit.exceptions import TOMLKitError
 
 from kimi_cli.exception import ConfigError
 from kimi_cli.hooks.config import HookDef
-from kimi_cli.llm import ModelCapability, ProviderType
+from kimi_cli.llm import ModelCapability, ProviderType, derive_model_capabilities, resolve_openai_compat_base_url_env
 from kimi_cli.share import get_share_dir
 from kimi_cli.utils.logging import logger
 
@@ -274,6 +274,99 @@ class Config(BaseModel):
         return self
 
 
+def apply_env_fallback_if_models_empty(config: Config) -> None:
+    """When ``config.toml`` has no ``[models]``, merge provider/model entries from env vars.
+
+    The web layer (``GET /api/config/``) already synthesizes models from the same env rules
+    when the file is empty. ``KimiCLI.create`` and wire workers only called
+    :func:`load_config`, so they saw empty ``models`` / ``default_model`` and fell back to a
+    placeholder **kimi** provider; :func:`augment_provider_with_env_vars` then only applied
+    ``KIMI_*`` vars, ignoring ``DASHSCOPE_*`` / ``OPENAI_*``. That produced 401s despite a
+    valid DashScope key in the container environment.
+    """
+    import os
+
+    if config.models:
+        return
+
+    def env_int(env_key: str, default_if_missing: str) -> int:
+        raw = os.environ.get(env_key)
+        if raw is None or str(raw).strip() == "":
+            return int(default_if_missing)
+        return int(raw)
+
+    # Kimi / Moonshot
+    if (os.environ.get("KIMI_API_KEY") or "").strip():
+        model_name = os.environ.get("KIMI_MODEL_NAME", "kimi-k2")
+        max_ctx = env_int("KIMI_MODEL_MAX_CONTEXT_SIZE", "262144")
+        base_url = os.getenv("KIMI_BASE_URL") or "https://api.moonshot.cn/v1"
+        config.providers["kimi"] = LLMProvider(
+            type="kimi",
+            base_url=base_url,
+            api_key=SecretStr(""),
+        )
+        mk = LLMModel(provider="kimi", model=model_name, max_context_size=max_ctx)
+        caps = derive_model_capabilities(mk)
+        config.models[model_name] = mk.model_copy(update={"capabilities": caps or None})
+
+    # OpenAI (incl. Alibaba DashScope OpenAI-compatible)
+    openai_key = os.environ.get("OPENAI_API_KEY") or os.environ.get("DASHSCOPE_API_KEY")
+    if openai_key and str(openai_key).strip():
+        model_name = (
+            os.environ.get("OPENAI_MODEL_NAME")
+            or os.environ.get("DASHSCOPE_MODEL_NAME")
+            or os.environ.get("DASHSCOPE_MODEL")
+            or "gpt-4o"
+        )
+        oo = os.environ.get("OPENAI_MODEL_MAX_CONTEXT_SIZE")
+        ds = os.environ.get("DASHSCOPE_MODEL_MAX_CONTEXT_SIZE")
+        if oo is not None and str(oo).strip() != "":
+            max_ctx = int(oo)
+        elif ds is not None and str(ds).strip() != "":
+            max_ctx = int(ds)
+        else:
+            max_ctx = 128000
+        base_url, _applied_src = resolve_openai_compat_base_url_env()
+        if not base_url:
+            base_url = "https://api.openai.com/v1"
+        config.providers["openai"] = LLMProvider(
+            type="openai_legacy",
+            base_url=base_url.rstrip("/"),
+            api_key=SecretStr(""),
+        )
+        om = LLMModel(provider="openai", model=model_name, max_context_size=max_ctx)
+        caps_o = derive_model_capabilities(om)
+        config.models[model_name] = om.model_copy(update={"capabilities": caps_o or None})
+
+    # Anthropic
+    if (os.environ.get("ANTHROPIC_API_KEY") or "").strip():
+        model_name = os.environ.get("ANTHROPIC_MODEL_NAME", "claude-3-5-sonnet-20241022")
+        max_ctx = env_int("ANTHROPIC_MODEL_MAX_CONTEXT_SIZE", "200000")
+        base_url = os.getenv("ANTHROPIC_BASE_URL") or "https://api.anthropic.com"
+        config.providers["anthropic"] = LLMProvider(
+            type="anthropic",
+            base_url=base_url.rstrip("/"),
+            api_key=SecretStr(""),
+        )
+        am = LLMModel(provider="anthropic", model=model_name, max_context_size=max_ctx)
+        caps_a = derive_model_capabilities(am)
+        config.models[model_name] = am.model_copy(update={"capabilities": caps_a or None})
+
+    # Default model (mirror web ``_build_global_config``)
+    if not config.default_model and config.models:
+        llm_provider = os.environ.get("LLM_PROVIDER", "kimi").lower()
+        if llm_provider == "dashscope":
+            llm_provider = "openai"
+        picked: str | None = None
+        for mk_name, mdl in config.models.items():
+            if mdl.provider == llm_provider:
+                picked = mk_name
+                break
+        if picked is None:
+            picked = next(iter(config.models.keys()))
+        config.default_model = picked
+
+
 def get_config_file() -> Path:
     """Get the configuration file path."""
     return get_share_dir() / "config.toml"
@@ -324,6 +417,7 @@ def load_config(config_file: Path | None = None) -> Config:
         save_config(config, config_file)
         config.is_from_default_location = is_default_config_file
         config.source_file = config_file
+        apply_env_fallback_if_models_empty(config)
         return config
 
     try:
@@ -341,6 +435,7 @@ def load_config(config_file: Path | None = None) -> Config:
         raise ConfigError(f"Invalid configuration file {config_file}: {e}") from e
     config.is_from_default_location = is_default_config_file
     config.source_file = config_file
+    apply_env_fallback_if_models_empty(config)
     return config
 
 
@@ -381,6 +476,7 @@ def load_config_from_string(config_string: str) -> Config:
         raise ConfigError(f"Invalid configuration text: {e}") from e
     config.is_from_default_location = False
     config.source_file = None
+    apply_env_fallback_if_models_empty(config)
     return config
 
 

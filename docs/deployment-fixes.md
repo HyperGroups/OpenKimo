@@ -143,6 +143,34 @@ _BROWSER_HEADERS = {
 
 ---
 
+### 9. 聊天「Connecting to session…」后失败 / Worker 立刻退出码 1
+
+**现象**：WebSocket 已建立，很快报错；网关日志出现 `Process exited with 1:`，其后跟着 `kimi-agent-sandbox` 的 `[1/4]…[4/4]` 启动脚本输出（该脚本大量写到 **stderr**，易与 Python 报错混在一起）。
+
+**根因**：网关容器内通过 **`docker.sock`** 执行 `docker run -v HOST:CONTAINER` 时，`HOST` 必须是 **宿主机** 路径。若 **`KIMI_SESSION_DATA_DIR=./data/sessions`**，会在网关工作目录下解析成错误路径，沙箱挂载到**空目录**，与网关实际使用的 **`/data/sessions`（宿主 `…/OpenKimo/data/sessions`）** 不一致。沙箱内 **`kimi.json` / sessions 缺失** → `load_session_by_id` 失败 → Worker 退出。
+
+**修复**：已在 [`kimi-cli/src/kimi_cli/web/runner/container.py`](kimi-cli/src/kimi_cli/web/runner/container.py) 通过 **`/proc/self/mountinfo`** 推导 **`KIMI_SHARE_DIR`** 对应的宿主机 bind 路径；仍可手动设置绝对路径 **`KIMI_SESSION_DATA_DIR`**。
+
+---
+
+### 10. 仅百炼 Key 仍报 `401 incorrect_api_key`（网关已修复）
+
+**现象**：DashScope API Key 有效，`GET /api/config`、网关内 `curl` 百炼均正常，但**会话里聊天**仍返回 OpenAI 风格的 401。
+
+**常见根因**：
+
+1. **沙箱镜像未随仓库更新**  
+   聊天 Worker 跑在 **sandbox 容器**（`SANDBOX_IMAGE`），其中的 `kimi-cli` 是 **镜像构建时**打进 `Dockerfile.sandbox` 的。仅从 GHCR **拉取的预构建沙箱**，可能不包含你本地/当前分支里刚改的 **`kimi_cli` 代码**（`load_config` 环境回退、`resolve_openai_compat_base_url_env` 等）。  
+   **处理**：在项目根目录执行  
+   `./scripts/build-sandbox-image.sh`  
+   或：`docker build -f Dockerfile.sandbox -t ghcr.io/j0x7c4/kimi-agent-sandbox:latest .`，再建新会话验证。
+
+2. **`docker-compose` 曾默认注入 `OPENAI_BASE_URL=api.openai.com`**  
+   与「仅填百炼、OPENAI_* 留空」的意图冲突，污染环境变量。**现 compose 已对 `OPENAI_BASE_URL` 使用空默认**；使用 OpenAI 官方时请在 `.env` **显式**写 `OPENAI_BASE_URL=https://api.openai.com/v1`。  
+   修改 compose 后需 **`docker compose up -d --force-recreate gateway`**。
+
+---
+
 ## 架构变更摘要
 
 ### 新增文件

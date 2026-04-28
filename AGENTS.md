@@ -54,6 +54,25 @@ docker compose build gateway
 
 Runtime entrypoint: [`scripts/start-gateway.sh`](scripts/start-gateway.sh); listens on **`5494`** by default (`KIMI_WEB_PORT`).
 
+## Sandbox session volume (gateway in Docker + `docker.sock`)
+
+Child sandbox containers need `-v HOST_PATH:GUEST_PATH` paths that resolve on the **Docker host**. A relative **`KIMI_SESSION_DATA_DIR`** inside the gateway (e.g. `./data/sessions`) is **not** the same directory as Compose’s bind mount to `/data/sessions`; sandboxes could get an empty mount, **`load_session_by_id`** returns nothing, and the worker exits with **code 1** after `"Connecting to session..."`.
+
+**Prefer** letting the gateway resolve the host bind source via **`/proc/self/mountinfo`** for **`KIMI_SHARE_DIR`** (implemented in [`kimi-cli/src/kimi_cli/web/runner/container.py`](kimi-cli/src/kimi_cli/web/runner/container.py)). You can still set an absolute host **`KIMI_SESSION_DATA_DIR`** if required.
+
+## Sandbox image must match gateway `kimi-cli` (DashScope / 401 symptoms)
+
+Wire **sessions run `kimi_cli` inside the sandbox** (`SANDBOX_IMAGE`; default **`ghcr.io/j0x7c4/kimi-agent-sandbox:latest`**), which **embeds** `kimi-cli/src/` **at sandbox image build time**. The gateway image rebuild alone does **not** update GHCR-hosted sandbox binaries you may still be pulling.
+
+If chat returns OpenAI-shaped **`401` / `incorrect_api_key`** with a valid **DashScope** key despite a fixed gateway, **rebuild the sandbox image** from this repo so workers include the same `kimi-cli` fixes (env-based `load_config`, `resolve_openai_compat_base_url_env`, session bind paths, etc.):
+
+```bash
+./scripts/build-sandbox-image.sh
+# or: docker build -f Dockerfile.sandbox -t ghcr.io/j0x7c4/kimi-agent-sandbox:latest .
+```
+
+**Compose:** `docker-compose.yml` does **not** inject a default **`OPENAI_BASE_URL=https://api.openai.com/v1`** into containers (avoids poisoning DashScope-only `.env`). Use OpenAI official only when you **explicitly** set `OPENAI_BASE_URL` in `.env`.
+
 ## `Dockerfile.gateway` and shim package metadata
 
 The image installs `kimi-cli` **from source** under `/app/src` and registers a minimal **`.dist-info`** directory so **`importlib.metadata.version("kimi-cli")`** works. The directory name (**`kimi_cli-<version>.dist-info`**) and **`METADATA`** `Version:` line must stay aligned with **[`kimi-cli/pyproject.toml`](kimi-cli/pyproject.toml)** `project.version`. If versions drift, fix the Dockerfile shim or bump `pyproject.toml` consistently.
@@ -65,4 +84,4 @@ The image installs `kimi-cli` **from source** under `/app/src` and registers a m
 | [`docs/deployment-fixes.md`](docs/deployment-fixes.md) | Container/Kimi migration fixes (Docker CLI arch, volumes, static path, gateway token warnings, etc.) |
 | [`kimi-cli/AGENTS.md`](kimi-cli/AGENTS.md) | Kimi Code CLI internals (Soul, Wire, tools, MCP) |
 
-**Triage heuristic for agents:** If CI or Docker reports TypeScript **`@/lib/*`** missing, check **`.gitignore`** and the **presence of `kimi-cli/web/src/lib`** before changing `Dockerfile.gateway` or dependencies.
+**Triage heuristic for agents:** If CI or Docker reports TypeScript **`@/lib/*`** missing, check **`.gitignore`** and the **presence of `kimi-cli/web/src/lib`** before changing `Dockerfile.gateway` or dependencies. If chat fails right after **“Connecting to session…”** with gateway logs **`Process exited with 1`** and sandbox startup text on stderr, verify **session bind mounts** for nested `docker run` (see above).

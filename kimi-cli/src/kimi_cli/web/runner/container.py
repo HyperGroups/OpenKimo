@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+from pathlib import Path
 from uuid import UUID, uuid4
 
 from kimi_cli import logger
@@ -66,6 +67,44 @@ _SANDBOX_ENV_VARS = [
     "HUGGINGFACE_HUB_CACHE",
     "TRANSFORMERS_CACHE",
 ]
+
+
+def _canonical_posix_mount(path: str) -> str:
+    """Normalize ``path`` for comparison with mountinfo field 4."""
+    p = Path(path)
+    try:
+        return str(p.resolve(strict=False))
+    except OSError:
+        s = path.rstrip("/") or "/"
+        return s if s.startswith("/") else f"/{s}"
+
+
+def _host_bind_source_for_guest_mount(cont_mount: str) -> str | None:
+    """Resolve the Docker *host* path backing ``cont_mount`` inside this namespaces.
+
+    When the gateway runs **inside** a container but spawns sibling containers via
+    ``docker.sock`` on the host, ``docker run -v`` paths refer to the **host**
+    filesystem. A naive ``KIMI_SESSION_DATA_DIR=./data/sessions`` is resolved relative
+    to an irrelevant working directory inside the gateway, so sandbox containers get
+    an empty bind mount → ``load_session_by_id`` fails and the worker exits with 1.
+
+    Linux exposes the host source of a bind mount in ``/proc/self/mountinfo``;
+    we read the last matching entry for ``cont_mount`` (most recent wins).
+    """
+    target = _canonical_posix_mount(cont_mount)
+    last: str | None = None
+    try:
+        with open("/proc/self/mountinfo", encoding="utf-8") as f:
+            for line in f:
+                parts = line.split()
+                # Per proc(5): ... <root within fs> <mount point> ...
+                if len(parts) < 5:
+                    continue
+                if parts[4] == target:
+                    last = parts[3]
+    except OSError:
+        return None
+    return last
 
 
 class ContainerSessionProcess(SessionProcess):
@@ -184,7 +223,17 @@ class ContainerSessionProcess(SessionProcess):
         # Docker socket from inside the gateway container) see the same data
         # as the gateway itself.
         share_dir = os.environ.get("KIMI_SHARE_DIR", "/data/sessions")
-        host_share_dir = os.environ.get("KIMI_SESSION_DATA_DIR", share_dir)
+        env_host = os.environ.get("KIMI_SESSION_DATA_DIR", "").strip()
+        host_share_dir = _host_bind_source_for_guest_mount(share_dir)
+        if host_share_dir is None:
+            host_share_dir = env_host if env_host else share_dir
+        else:
+            if env_host and env_host not in (host_share_dir, share_dir):
+                logger.debug(
+                    "Using host session bind {resolved} from mountinfo (KIMI_SESSION_DATA_DIR was {env})",
+                    resolved=host_share_dir,
+                    env=env_host or "(unset)",
+                )
         cmd.extend(["-v", f"{host_share_dir}:{share_dir}"])
 
         # Mount custom skills directory if configured

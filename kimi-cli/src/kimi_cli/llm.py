@@ -56,6 +56,30 @@ def model_display_name(model_name: str | None, model: LLMModel | None = None) ->
     return model_name
 
 
+def resolve_openai_compat_base_url_env() -> tuple[str | None, str]:
+    """Choose OpenAI-compat ``base_url`` from env without mixing suppliers.
+
+    ``docker-compose`` often sets ``OPENAI_BASE_URL`` to ``https://api.openai.com/v1`` while the
+    user only supplied ``DASHSCOPE_API_KEY``. A naive ``OPENAI_* or DASHSCOPE_*`` merge would
+    always hit OpenAI — sending Alibaba keys there yields 401 ``incorrect_api_key``.
+    """
+    default_openai = "https://api.openai.com/v1"
+    default_dash = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+    openai_key = (os.getenv("OPENAI_API_KEY") or "").strip()
+    dash_key = (os.getenv("DASHSCOPE_API_KEY") or "").strip()
+    if dash_key and not openai_key:
+        u = (os.getenv("DASHSCOPE_BASE_URL") or "").strip() or default_dash
+        return u.rstrip("/"), "DASHSCOPE_BASE_URL"
+    if openai_key:
+        u = (os.getenv("OPENAI_BASE_URL") or "").strip() or default_openai
+        return u.rstrip("/"), "OPENAI_BASE_URL"
+    ou = (os.getenv("OPENAI_BASE_URL") or "").strip()
+    du = (os.getenv("DASHSCOPE_BASE_URL") or "").strip()
+    if ou or du:
+        return (ou or du).rstrip("/"), ("OPENAI_BASE_URL" if ou else "DASHSCOPE_BASE_URL")
+    return None, ""
+
+
 def augment_provider_with_env_vars(provider: LLMProvider, model: LLMModel) -> dict[str, str]:
     """Override provider/model settings from environment variables.
 
@@ -88,10 +112,10 @@ def augment_provider_with_env_vars(provider: LLMProvider, model: LLMModel) -> di
                 applied["KIMI_MODEL_CAPABILITIES"] = capabilities
         case "openai_legacy" | "openai_responses":
             # DashScope (Qwen) OpenAI-compatible: set OPENAI_* or DASHSCOPE_* aliases
-            base_url = os.getenv("OPENAI_BASE_URL") or os.getenv("DASHSCOPE_BASE_URL")
-            if base_url:
-                provider.base_url = base_url
-                applied["OPENAI_BASE_URL" if os.getenv("OPENAI_BASE_URL") else "DASHSCOPE_BASE_URL"] = base_url
+            env_base_url, applied_url_source = resolve_openai_compat_base_url_env()
+            if env_base_url:
+                provider.base_url = env_base_url
+                applied[applied_url_source] = env_base_url
             api_key = os.getenv("OPENAI_API_KEY") or os.getenv("DASHSCOPE_API_KEY")
             if api_key:
                 provider.api_key = SecretStr(api_key)
