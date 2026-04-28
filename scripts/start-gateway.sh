@@ -12,9 +12,9 @@ if [ -z "$KIMI_WEB_SESSION_TOKEN" ]; then
 fi
 
 # Validate LLM configuration
-if [ -z "$KIMI_API_KEY" ] && [ -z "$OPENAI_API_KEY" ] && [ -z "$ANTHROPIC_API_KEY" ]; then
+if [ -z "$KIMI_API_KEY" ] && [ -z "$OPENAI_API_KEY" ] && [ -z "$ANTHROPIC_API_KEY" ] && [ -z "$DASHSCOPE_API_KEY" ]; then
     echo "WARNING: No LLM API key configured."
-    echo "Set at least one of: KIMI_API_KEY, OPENAI_API_KEY, ANTHROPIC_API_KEY"
+    echo "Set at least one of: KIMI_API_KEY, OPENAI_API_KEY, ANTHROPIC_API_KEY, DASHSCOPE_API_KEY"
 fi
 
 # Configure session storage
@@ -31,11 +31,18 @@ export PYTHONPATH="/app/src:${PYTHONPATH}"
 HOST="${KIMI_WEB_HOST:-0.0.0.0}"
 PORT="${KIMI_WEB_PORT:-5494}"
 
+# Display default model name for logs (matches kimi-cli env resolution)
+_DISPLAY_MODEL="${KIMI_MODEL_NAME:-}"
+if [ -n "${OPENAI_MODEL_NAME:-}" ]; then _DISPLAY_MODEL="${OPENAI_MODEL_NAME}"; fi
+if [ -n "${DASHSCOPE_MODEL_NAME:-}" ]; then _DISPLAY_MODEL="${DASHSCOPE_MODEL_NAME}"; fi
+if [ -n "${DASHSCOPE_MODEL:-}" ]; then _DISPLAY_MODEL="${DASHSCOPE_MODEL}"; fi
+if [ -n "${ANTHROPIC_MODEL_NAME:-}" ]; then _DISPLAY_MODEL="${ANTHROPIC_MODEL_NAME}"; fi
+
 echo ""
 echo "Configuration:"
 echo "  Listen:       ${HOST}:${PORT}"
 echo "  LLM Provider: ${LLM_PROVIDER:-not set}"
-echo "  Model:        ${KIMI_MODEL_NAME:-not set}"
+echo "  Model:        ${_DISPLAY_MODEL:-not set}"
 echo "  Sessions Dir: ${KIMI_SESSIONS_DIR}"
 echo "  Sandbox Image: ${SANDBOX_IMAGE:-kimi-agent-sandbox:latest}"
 echo ""

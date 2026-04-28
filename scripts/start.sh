@@ -143,9 +143,9 @@ start_local() {
     fi
 
     # Validate LLM API key
-    if [ -z "$KIMI_API_KEY" ] && [ -z "$OPENAI_API_KEY" ] && [ -z "$ANTHROPIC_API_KEY" ]; then
+    if [ -z "$KIMI_API_KEY" ] && [ -z "$OPENAI_API_KEY" ] && [ -z "$ANTHROPIC_API_KEY" ] && [ -z "$DASHSCOPE_API_KEY" ]; then
         echo "WARNING: No LLM API key configured."
-        echo "         Set at least one of: KIMI_API_KEY, OPENAI_API_KEY, ANTHROPIC_API_KEY"
+        echo "         Set at least one of: KIMI_API_KEY, OPENAI_API_KEY, ANTHROPIC_API_KEY, DASHSCOPE_API_KEY"
     fi
 
     # Local mode: no Docker containers for sessions

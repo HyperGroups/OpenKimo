@@ -218,7 +218,7 @@ onboard_env() {
   esac
 
   # Validate at least one key
-  if [ -z "$KIMI_API_KEY" ] && [ -z "$OPENAI_API_KEY" ] && [ -z "$ANTHROPIC_API_KEY" ]; then
+  if [ -z "$KIMI_API_KEY" ] && [ -z "$OPENAI_API_KEY" ] && [ -z "$ANTHROPIC_API_KEY" ] && [ -z "$DASHSCOPE_API_KEY" ]; then
     err "至少需要配置一个 API Key"
     exit 1
   fi
@@ -336,6 +336,15 @@ build_and_up() {
     info "拉取预构建镜像…"
     $COMPOSE_CMD --env-file "$ENV_FILE" -f "$COMPOSE_FILE" pull
     ok "镜像拉取完成"
+    # Session 沙箱镜像未在 compose 中作为 service，compose pull 不会拉取，需单独 docker pull
+    _sb="$(grep -E '^SANDBOX_IMAGE=' "$ENV_FILE" 2>/dev/null | tail -1 | cut -d= -f2- | tr -d '\r')"
+    _sb="${_sb:-ghcr.io/j0x7c4/kimi-agent-sandbox:latest}"
+    info "拉取沙箱镜像（每个 Agent 会话 worker 使用）: ${_sb}"
+    if ! docker pull "$_sb"; then
+      warn "沙箱镜像拉取失败，建会话时会报错；请检查网络后手动: docker pull ${_sb}"
+    else
+      ok "沙箱镜像就绪"
+    fi
   else
     info "开始本地构建镜像（首次构建可能需要较长时间）…"
     $COMPOSE_CMD --env-file "$ENV_FILE" -f "$COMPOSE_FILE" build
