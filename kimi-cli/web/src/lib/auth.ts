@@ -49,13 +49,20 @@ export function consumeAuthTokenFromUrl(): string | null {
   return token;
 }
 
-export function getAuthHeader(): Record<string, string> {
-  let token = getAuthToken();
-  // Fallback: try reading from URL if localStorage is empty
-  if (!token) {
-    const url = new URL(window.location.href);
-    token = url.searchParams.get(AUTH_TOKEN_PARAM);
+export function getEffectiveAuthToken(): string | null {
+  const stored = getAuthToken();
+  if (stored) {
+    return stored;
   }
+  if (typeof window === "undefined") {
+    return null;
+  }
+  const url = new URL(window.location.href);
+  return url.searchParams.get(AUTH_TOKEN_PARAM);
+}
+
+export function getAuthHeader(): Record<string, string> {
+  const token = getEffectiveAuthToken();
   if (!token) {
     return {};
   }

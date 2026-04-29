@@ -2,9 +2,13 @@ from __future__ import annotations
 
 import pytest
 from inline_snapshot import snapshot
+from pydantic import SecretStr
 
 from kimi_cli.config import (
     Config,
+    LLMModel,
+    LLMProvider,
+    apply_env_fallback_if_models_empty,
     get_default_config,
     load_config,
     load_config_from_string,
@@ -137,3 +141,52 @@ def test_load_config_compaction_trigger_ratio_too_low():
 def test_load_config_compaction_trigger_ratio_too_high():
     with pytest.raises(ConfigError, match="compaction_trigger_ratio"):
         load_config_from_string('{"loop_control": {"compaction_trigger_ratio": 1.0}}')
+
+
+def test_kimi_web_env_override_default_yolo_true(monkeypatch):
+    monkeypatch.setenv("KIMI_DEFAULT_YOLO", "true")
+    config = load_config_from_string('default_yolo = false\n')
+    assert config.default_yolo is True
+
+
+def test_kimi_web_env_override_default_yolo_false(monkeypatch):
+    monkeypatch.setenv("KIMI_DEFAULT_YOLO", "false")
+    config = load_config_from_string('default_yolo = true\n')
+    assert config.default_yolo is False
+
+
+def test_kimi_web_env_override_default_yolo_unset_preserves_file(monkeypatch):
+    monkeypatch.delenv("KIMI_DEFAULT_YOLO", raising=False)
+    config = load_config_from_string('default_yolo = true\n')
+    assert config.default_yolo is True
+
+
+def test_env_fallback_repairs_kimi_default_when_only_compat_key_in_env(monkeypatch):
+    """Legacy config defaults to kimi while .env only supplies DashScope/OpenAI-compat keys."""
+    monkeypatch.delenv("KIMI_API_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.setenv("DASHSCOPE_API_KEY", "sk-dash-for-test")
+    monkeypatch.setenv("DASHSCOPE_MODEL_NAME", "qwen-test-model")
+
+    config = Config(
+        default_model="kimi-k2",
+        providers={
+            "kimi": LLMProvider(
+                type="kimi",
+                base_url="https://api.moonshot.cn/v1",
+                api_key=SecretStr(""),
+            ),
+        },
+        models={
+            "kimi-k2": LLMModel(
+                provider="kimi",
+                model="kimi-k2",
+                max_context_size=262144,
+            ),
+        },
+    )
+    apply_env_fallback_if_models_empty(config)
+
+    assert config.default_model == "qwen-test-model"
+    assert config.models[config.default_model].provider == "openai"
+    assert "openai" in config.providers

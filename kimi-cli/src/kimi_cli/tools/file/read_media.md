@@ -9,6 +9,7 @@ Read media content from a file.
 - If the file doesn't exist or path is invalid, an error will be returned.
 - The maximum size that can be read is ${MAX_MEDIA_MEGABYTES}MB. An error will be returned if the file is larger than this limit.
 - The media content will be returned in a form that you can directly view and understand.
+- In **Kimi Web UI** (browser), call this tool on files you wrote under `${KIMI_OUTPUT_DIR}/` — the browser shows **inline thumbnails** via data URLs inside the tool result. Never tell users to open `http://localhost:PORT/.../` on their machine for paths inside your container; **ReadFile cannot read binaries** (`ReadFile` is text-only).
 
 **Capabilities**
 {% if "image_in" in capabilities and "video_in" in capabilities %}

@@ -27,6 +27,7 @@ from kimi_cli.soul import run_soul
 from kimi_cli.soul.agent import Runtime, load_agent
 from kimi_cli.soul.context import Context
 from kimi_cli.soul.kimisoul import KimiSoul
+from kimi_cli.soul.wire_ui_prompt import ensure_wire_ui_system_prompt
 from kimi_cli.utils.aioqueue import QueueShutDown
 from kimi_cli.utils.envvar import get_env_bool
 from kimi_cli.utils.logging import logger, open_original_stderr, redirect_stderr_to_logger
@@ -293,9 +294,18 @@ class KimiCLI:
         context = Context(session.context_file)
         await context.restore()
 
+        merged_prompt = agent.system_prompt
         if context.system_prompt is not None:
-            agent = dataclasses.replace(agent, system_prompt=context.system_prompt)
-        else:
+            merged_prompt = context.system_prompt
+
+        if ui_mode == "wire":
+            merged_prompt = ensure_wire_ui_system_prompt(merged_prompt)
+
+        agent = dataclasses.replace(agent, system_prompt=merged_prompt)
+
+        if context.system_prompt is None:
+            await context.write_system_prompt(agent.system_prompt)
+        elif merged_prompt != context.system_prompt:
             await context.write_system_prompt(agent.system_prompt)
 
         soul = KimiSoul(agent, context=context)

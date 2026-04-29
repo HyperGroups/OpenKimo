@@ -131,7 +131,7 @@ async def test_read_text_file(read_media_file_tool: ReadMediaFile, temp_work_dir
 
 
 async def test_read_video_file_without_capability(runtime: Runtime, temp_work_dir: KaosPath):
-    """Test reading a video file without video capability."""
+    """Reading video for UI preview succeeds even without video_in on the configured model."""
     assert runtime.llm is not None
     runtime.llm.capabilities = cast(set[ModelCapability], {"image_in"})
     read_media_file_tool = ReadMediaFile(runtime)
@@ -142,9 +142,26 @@ async def test_read_video_file_without_capability(runtime: Runtime, temp_work_di
 
     result = await read_media_file_tool(Params(path=str(video_file)))
 
-    assert result.is_error
-    assert result.message == snapshot(
-        "The current model does not support video input. "
-        "Tell the user to use a model with video input capability."
-    )
-    assert result.brief == snapshot("Unsupported media type")
+    assert not result.is_error
+    assert isinstance(result.output, list)
+    assert isinstance(result.output[1], VideoURLPart)
+    assert "Preview is shown in the chat UI" in (result.message or "")
+
+
+async def test_read_image_file_without_image_capability(
+    runtime: Runtime, temp_work_dir: KaosPath
+) -> None:
+    """Image data URL for UI preview even when the model profile omits image_in."""
+    assert runtime.llm is not None
+    runtime.llm.capabilities = cast(set[ModelCapability], {"video_in"})
+    read_media_file_tool = ReadMediaFile(runtime)
+
+    image_file = temp_work_dir / "sample.png"
+    data = b"\x89PNG\r\n\x1a\n" + b"pngdata"
+    await image_file.write_bytes(data)
+
+    result = await read_media_file_tool(Params(path=str(image_file)))
+
+    assert not result.is_error
+    assert isinstance(result.output[1], ImageURLPart)
+    assert "Preview is shown in the chat UI" in (result.message or "")

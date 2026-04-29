@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from fastapi import Depends, HTTPException, Request, status
+from starlette.requests import HTTPConnection
 
 from kimi_cli.web.db.crud import get_user_session
 from kimi_cli.web.db.database import get_db
@@ -12,29 +13,15 @@ from kimi_cli.web.db.database import get_db
 _COOKIE_NAME = "kimi_session"
 
 
-def get_current_user(request: Request) -> dict[str, Any] | None:
-    """Return the currently authenticated user dict, or ``None``.
+def get_user_for_session_token(token: str | None) -> dict[str, Any] | None:
+    """Validate a raw session token string (same value as ``kimi_session`` cookie).
 
-    Authentication sources (in priority order):
-    1. Cookie ``kimi_session`` (primary, used by browser clients).
-    2. ``Authorization: Bearer <token>`` header (for API / admin clients).
+    Used when the client passes the token via a query param (e.g. WebSocket ``?token=``)
+    because browsers cannot set custom headers on WebSocket and cookies may be absent
+    cross-origin.
     """
-    token: str | None = None
-
-    # 1. Cookie
-    cookie_token = request.cookies.get(_COOKIE_NAME)
-    if cookie_token:
-        token = cookie_token
-
-    # 2. Bearer header fallback
-    if not token:
-        auth_header = request.headers.get("authorization", "")
-        if auth_header.lower().startswith("bearer "):
-            token = auth_header[7:].strip() or None
-
     if not token:
         return None
-
     try:
         db = get_db()
         try:
@@ -44,6 +31,36 @@ def get_current_user(request: Request) -> dict[str, Any] | None:
         return user
     except Exception:
         return None
+
+
+def get_current_user_http(conn: HTTPConnection) -> dict[str, Any] | None:
+    """Resolve user from cookie ``kimi_session`` or ``Authorization: Bearer``.
+
+    Works for any :class:`~starlette.requests.HTTPConnection` (including
+    :class:`~fastapi.Request` and :class:`~starlette.websockets.WebSocket`).
+    """
+    token: str | None = None
+
+    cookie_token = conn.cookies.get(_COOKIE_NAME)
+    if cookie_token:
+        token = cookie_token
+
+    if not token:
+        auth_header = conn.headers.get("authorization", "")
+        if auth_header.lower().startswith("bearer "):
+            token = auth_header[7:].strip() or None
+
+    return get_user_for_session_token(token)
+
+
+def get_current_user(request: Request) -> dict[str, Any] | None:
+    """Return the currently authenticated user dict, or ``None``.
+
+    Authentication sources (in priority order):
+    1. Cookie ``kimi_session`` (primary, used by browser clients).
+    2. ``Authorization: Bearer <token>`` header (for API / admin clients).
+    """
+    return get_current_user_http(request)
 
 
 def require_current_user(
@@ -72,6 +89,8 @@ def require_admin(
 
 __all__ = [
     "get_current_user",
+    "get_current_user_http",
+    "get_user_for_session_token",
     "require_admin",
     "require_current_user",
 ]

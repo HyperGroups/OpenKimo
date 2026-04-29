@@ -26,6 +26,7 @@ from kimi_cli.metadata import load_metadata, save_metadata
 from kimi_cli.session import Session as KimiCLISession
 from kimi_cli.utils.subprocess_env import get_clean_env
 from kimi_cli.web.auth import is_origin_allowed, is_private_ip, verify_token
+from kimi_cli.web.user_auth import get_current_user_http, get_user_for_session_token
 from kimi_cli.web.models import (
     GenerateTitleRequest,
     GenerateTitleResponse,
@@ -35,7 +36,6 @@ from kimi_cli.web.models import (
     SessionStatus,
     UpdateSessionRequest,
 )
-from kimi_cli.web.runner.container import ContainerRunner
 from kimi_cli.web.runner.messages import new_session_status_message, send_history_complete
 from kimi_cli.web.runner.process import KimiCLIRunner
 from kimi_cli.web.store.sessions import (
@@ -54,6 +54,16 @@ from kimi_cli.wire.jsonrpc import (
 )
 from kimi_cli.wire.serde import deserialize_wire_message
 from kimi_cli.wire.types import is_request
+
+
+def _is_container_runner(runner: object) -> bool:
+    """True when the app uses dockerized workers; False if container module failed to import."""
+    try:
+        from kimi_cli.web.runner.container import ContainerRunner
+    except Exception:
+        return False
+    return isinstance(runner, ContainerRunner)
+
 
 router = APIRouter(prefix="/api/sessions", tags=["sessions"])
 work_dirs_router = APIRouter(prefix="/api/work-dirs", tags=["work-dirs"])
@@ -243,8 +253,12 @@ async def replay_history(ws: WebSocket, session_dir: Path) -> None:
         lines = await asyncio.to_thread(_read_wire_lines, wire_file)
         for event_text in lines:
             await ws.send_text(event_text)
-    except Exception:
-        pass
+    except Exception as e:
+        logger.warning(
+            "replay_history failed for {path}: {err}",
+            path=wire_file,
+            err=e,
+        )
 
 
 @router.get("/", summary="List all sessions")
@@ -710,7 +724,7 @@ async def get_session_file(
     work_dir = Path(str(session.kimi_cli_session.work_dir)).resolve()
 
     # In container mode, read from the session container when it is alive
-    if isinstance(runner, ContainerRunner):
+    if _is_container_runner(runner):
         session_process = runner.get_session(session_id)
         if session_process is not None and session_process.is_alive:
             restrict_sensitive_apis = getattr(request.app.state, "restrict_sensitive_apis", False)
@@ -1153,8 +1167,11 @@ async def session_stream(
             return
 
     if expected_token:
-        token = websocket.query_params.get("token")
-        if not verify_token(token, expected_token):
+        token_q = websocket.query_params.get("token")
+        ok_static = verify_token(token_q, expected_token)
+        ok_cookie_or_bearer = get_current_user_http(websocket) is not None
+        ok_query_session = get_user_for_session_token(token_q) is not None
+        if not ok_static and not ok_cookie_or_bearer and not ok_query_session:
             await websocket.close(code=4401, reason="Auth required")
             return
 

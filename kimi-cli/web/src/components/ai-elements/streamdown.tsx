@@ -177,7 +177,47 @@ const StreamdownCode = ({
 
 const StreamdownPre = ({ children }: ComponentProps<"pre">) => children;
 
+/** Only http(s) and data:image — blocks javascript: etc. in chat markdown images */
+const SAFE_IMG_SRC = /^(https?:\/\/|data:image\/)/i;
+
+const MarkdownImage = ({
+  src,
+  alt,
+  className,
+  ...rest
+}: ComponentProps<"img">) => {
+  if (typeof src !== "string") {
+    return null;
+  }
+  const trimmed = src.trim();
+  if (!trimmed) {
+    return null;
+  }
+  if (!SAFE_IMG_SRC.test(trimmed)) {
+    return (
+      <span className="my-2 inline-block rounded border border-dashed border-muted-foreground/40 px-2 py-1 text-xs text-muted-foreground">
+        Unsupported image URL (use https:// or data:image/…).
+      </span>
+    );
+  }
+  return (
+    /* biome-ignore lint/correctness/useImageSize: chat markdown embeds arbitrary dimensions */
+    <img
+      alt={alt ?? ""}
+      className={cn(
+        "my-2 max-h-[min(480px,70vh)] max-w-full rounded-md border border-border/40 bg-muted/10 object-contain shadow-sm",
+        className,
+      )}
+      loading="lazy"
+      referrerPolicy="no-referrer"
+      src={trimmed}
+      {...rest}
+    />
+  );
+};
+
 export const streamdownComponents: StreamdownProps["components"] = {
   code: StreamdownCode,
+  img: MarkdownImage,
   pre: StreamdownPre,
 };

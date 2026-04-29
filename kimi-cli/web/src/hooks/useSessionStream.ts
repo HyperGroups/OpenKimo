@@ -116,7 +116,7 @@ import {
 import type { ChatStatus, ToolUIPart } from "ai";
 import type { LiveMessage, MessageAttachmentPart, SubagentStep } from "./types";
 import type { SessionStatus } from "@/lib/api/models";
-import { getAuthToken } from "@/lib/auth";
+import { getEffectiveAuthToken } from "@/lib/auth";
 import {
   type ContentPart,
   type TokenUsage,
@@ -571,7 +571,7 @@ export function useSessionStream(
         return undefined;
       }
       const basePath = baseUrl ?? getApiBaseUrl();
-      const token = getAuthToken();
+      const token = getEffectiveAuthToken();
       const tokenParam = token ? `?token=${encodeURIComponent(token)}` : "";
       return `${basePath}/api/sessions/${encodeURIComponent(
         sessionId,
@@ -2037,7 +2037,10 @@ export function useSessionStream(
           }
 
           // Other errors remain fatal
-          console.error("[SessionStream] Received error:", message.error);
+          console.error(
+            "[SessionStream] Received error:",
+            JSON.stringify(message.error, null, 2),
+          );
           const err = new Error(message.error.message || "Unknown error");
           setError(err);
           onError?.(err);
@@ -2189,7 +2192,7 @@ export function useSessionStream(
   // Build WebSocket URL
   const getWebSocketUrl = useCallback(
     (sid: string): string => {
-      const token = getAuthToken();
+      const token = getEffectiveAuthToken();
       if (baseUrl) {
         // Convert HTTP URL to WebSocket URL
         const url = baseUrl.replace(HTTP_TO_WS_REGEX, "ws");

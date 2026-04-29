@@ -72,6 +72,7 @@ def test_system_prompt_platform_warning(temp_work_dir, os_kind, shell, expect_wi
         KIMI_ADDITIONAL_DIRS_INFO="",
         KIMI_OS=os_kind,
         KIMI_SHELL=shell,
+        KIMI_OUTPUT_DIR="/app/output",
     )
     prompt = _load_system_prompt(
         DEFAULT_AGENT_FILE.parent / "system.md",

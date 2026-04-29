@@ -32,6 +32,10 @@ type ProviderType = Literal[
 type ModelCapability = Literal["image_in", "video_in", "thinking", "always_thinking"]
 ALL_MODEL_CAPABILITIES: set[ModelCapability] = set(get_args(ModelCapability.__value__))
 
+# When only DASHSCOPE_API_KEY is set, OPENAI_BASE_URL is often left at Compose default
+# (api.openai.com); requests must still go to DashScope compatible-mode, not OpenAI.
+DASHSCOPE_OPENAI_COMPAT_BASE_URL_DEFAULT = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+
 
 @dataclass(slots=True)
 class LLM:
@@ -59,14 +63,21 @@ def model_display_name(model_name: str | None, model: LLMModel | None = None) ->
 def resolve_openai_compat_base_url_env() -> tuple[str | None, str]:
     """Choose OpenAI-compat ``base_url`` from env without mixing suppliers.
 
-    ``docker-compose`` often sets ``OPENAI_BASE_URL`` to ``https://api.openai.com/v1`` while the
-    user only supplied ``DASHSCOPE_API_KEY``. A naive ``OPENAI_* or DASHSCOPE_*`` merge would
-    always hit OpenAI — sending Alibaba keys there yields 401 ``incorrect_api_key``.
+    ``docker-compose`` may set ``OPENAI_BASE_URL`` or leave placeholders while the user only
+    supplied ``DASHSCOPE_API_KEY``. A naive merge would hit OpenAI with Alibaba keys → 401.
     """
     default_openai = "https://api.openai.com/v1"
-    default_dash = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+    default_dash = DASHSCOPE_OPENAI_COMPAT_BASE_URL_DEFAULT
     openai_key = (os.getenv("OPENAI_API_KEY") or "").strip()
     dash_key = (os.getenv("DASHSCOPE_API_KEY") or "").strip()
+    llm_provider = (os.getenv("LLM_PROVIDER") or "").strip().lower()
+
+    if dash_key and openai_key:
+        if llm_provider == "openai":
+            u = (os.getenv("OPENAI_BASE_URL") or "").strip() or default_openai
+            return u.rstrip("/"), "OPENAI_BASE_URL"
+        u = (os.getenv("DASHSCOPE_BASE_URL") or "").strip() or default_dash
+        return u.rstrip("/"), "DASHSCOPE_BASE_URL"
     if dash_key and not openai_key:
         u = (os.getenv("DASHSCOPE_BASE_URL") or "").strip() or default_dash
         return u.rstrip("/"), "DASHSCOPE_BASE_URL"
@@ -111,35 +122,95 @@ def augment_provider_with_env_vars(provider: LLMProvider, model: LLMModel) -> di
                 )
                 applied["KIMI_MODEL_CAPABILITIES"] = capabilities
         case "openai_legacy" | "openai_responses":
-            # DashScope (Qwen) OpenAI-compatible: set OPENAI_* or DASHSCOPE_* aliases
             env_base_url, applied_url_source = resolve_openai_compat_base_url_env()
             if env_base_url:
                 provider.base_url = env_base_url
-                applied[applied_url_source] = env_base_url
-            api_key = os.getenv("OPENAI_API_KEY") or os.getenv("DASHSCOPE_API_KEY")
-            if api_key:
-                provider.api_key = SecretStr(api_key)
-                applied["OPENAI_API_KEY" if os.getenv("OPENAI_API_KEY") else "DASHSCOPE_API_KEY"] = "******"
-            model_name = (
-                os.getenv("OPENAI_MODEL_NAME")
-                or os.getenv("DASHSCOPE_MODEL_NAME")
-                or os.getenv("DASHSCOPE_MODEL")
-            )
+                if applied_url_source:
+                    applied[applied_url_source] = env_base_url
+
+            openai_key = (os.getenv("OPENAI_API_KEY") or "").strip()
+            dash_key = (os.getenv("DASHSCOPE_API_KEY") or "").strip()
+            llm_provider = (os.getenv("LLM_PROVIDER") or "").strip().lower()
+
+            api_key_val: str | None = None
+            applied_key: str = ""
+            if dash_key and openai_key:
+                if llm_provider == "openai":
+                    api_key_val = openai_key
+                    applied_key = "OPENAI_API_KEY"
+                else:
+                    api_key_val = dash_key
+                    applied_key = "DASHSCOPE_API_KEY"
+            else:
+                api_key_val = openai_key or dash_key
+                applied_key = "OPENAI_API_KEY" if openai_key else "DASHSCOPE_API_KEY"
+
+            if api_key_val:
+                provider.api_key = SecretStr(api_key_val)
+                applied[applied_key] = "******"
+
+            if dash_key and openai_key:
+                if llm_provider == "openai":
+                    model_name = (
+                        os.getenv("OPENAI_MODEL_NAME")
+                        or os.getenv("DASHSCOPE_MODEL_NAME")
+                        or os.getenv("DASHSCOPE_MODEL")
+                    )
+                else:
+                    model_name = (
+                        os.getenv("DASHSCOPE_MODEL_NAME")
+                        or os.getenv("DASHSCOPE_MODEL")
+                        or os.getenv("OPENAI_MODEL_NAME")
+                    )
+            else:
+                model_name = (
+                    os.getenv("OPENAI_MODEL_NAME")
+                    or os.getenv("DASHSCOPE_MODEL_NAME")
+                    or os.getenv("DASHSCOPE_MODEL")
+                )
             if model_name:
                 model.model = model_name
-                applied["OPENAI_MODEL_NAME" if os.getenv("OPENAI_MODEL_NAME") else "DASHSCOPE_MODEL_NAME"] = (
-                    model_name
+                if dash_key and openai_key:
+                    applied_model = (
+                        "OPENAI_MODEL_NAME"
+                        if llm_provider == "openai"
+                        else "DASHSCOPE_MODEL_NAME"
+                    )
+                else:
+                    applied_model = "OPENAI_MODEL_NAME" if openai_key else "DASHSCOPE_MODEL_NAME"
+                applied[applied_model] = model_name
+
+            if dash_key and openai_key:
+                if llm_provider == "openai":
+                    max_ctx = os.getenv("OPENAI_MODEL_MAX_CONTEXT_SIZE") or os.getenv(
+                        "DASHSCOPE_MODEL_MAX_CONTEXT_SIZE"
+                    )
+                    applied_ctx = (
+                        "OPENAI_MODEL_MAX_CONTEXT_SIZE"
+                        if os.getenv("OPENAI_MODEL_MAX_CONTEXT_SIZE")
+                        else "DASHSCOPE_MODEL_MAX_CONTEXT_SIZE"
+                    )
+                else:
+                    max_ctx = os.getenv("DASHSCOPE_MODEL_MAX_CONTEXT_SIZE") or os.getenv(
+                        "OPENAI_MODEL_MAX_CONTEXT_SIZE"
+                    )
+                    applied_ctx = (
+                        "DASHSCOPE_MODEL_MAX_CONTEXT_SIZE"
+                        if os.getenv("DASHSCOPE_MODEL_MAX_CONTEXT_SIZE")
+                        else "OPENAI_MODEL_MAX_CONTEXT_SIZE"
+                    )
+            else:
+                max_ctx = os.getenv("OPENAI_MODEL_MAX_CONTEXT_SIZE") or os.getenv(
+                    "DASHSCOPE_MODEL_MAX_CONTEXT_SIZE"
                 )
-            max_ctx = os.getenv("OPENAI_MODEL_MAX_CONTEXT_SIZE") or os.getenv(
-                "DASHSCOPE_MODEL_MAX_CONTEXT_SIZE"
-            )
-            if max_ctx:
-                model.max_context_size = int(max_ctx)
-                applied[
+                applied_ctx = (
                     "OPENAI_MODEL_MAX_CONTEXT_SIZE"
                     if os.getenv("OPENAI_MODEL_MAX_CONTEXT_SIZE")
                     else "DASHSCOPE_MODEL_MAX_CONTEXT_SIZE"
-                ] = max_ctx
+                )
+            if max_ctx and str(max_ctx).strip() != "":
+                model.max_context_size = int(max_ctx)
+                applied[applied_ctx] = max_ctx
         case "anthropic":
             if base_url := os.getenv("ANTHROPIC_BASE_URL"):
                 provider.base_url = base_url

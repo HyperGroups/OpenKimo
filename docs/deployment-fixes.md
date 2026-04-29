@@ -2,6 +2,8 @@
 
 本文档记录在将 kimi-cli 改造为服务器端 Agent 框架（容器化部署）过程中遇到的问题及修复方案。
 
+**相关**：双 `kimi-cli` 目录、镜像构建代理、DashScope `function.arguments`、浏览器噪声与 Cursor 路径困惑等，另见 **[openkimo-dev-troubleshooting.md](./openkimo-dev-troubleshooting.md)**。
+
 ## 2026-04-22
 
 ### 1. Docker CLI 架构映射错误（Gateway 镜像构建失败）
@@ -168,6 +170,21 @@ _BROWSER_HEADERS = {
 2. **`docker-compose` 曾默认注入 `OPENAI_BASE_URL=api.openai.com`**  
    与「仅填百炼、OPENAI_* 留空」的意图冲突，污染环境变量。**现 compose 已对 `OPENAI_BASE_URL` 使用空默认**；使用 OpenAI 官方时请在 `.env` **显式**写 `OPENAI_BASE_URL=https://api.openai.com/v1`。  
    修改 compose 后需 **`docker compose up -d --force-recreate gateway`**。
+
+---
+
+### 11. 「能写文件但 Agent 不运行 Shell / 像不能执行代码」
+
+**现象**：会话里可以生成或修改文件，但运行 `python xxx.py`、安装依赖等不执行，或模型只说「请在本机运行」。
+
+**常见根因**：
+
+1. **`default_yolo = false`（默认）**  
+   **`Shell`** 工具每次执行前要走 **审批**；未在 Web UI 批准时，命令不会跑。写文件类工具与 Shell 的审批是分开的。
+2. **`KIMI_DEFAULT_YOLO` 未开启**  
+   在隔离/自用环境可设 **`KIMI_DEFAULT_YOLO=true`**（**`docker-compose.yml`** 已透传），会在加载 `config.toml` 后由 **`apply_kimi_web_env_overrides`** 将 **`default_yolo`** 置为 `true`，等价于自动批准（**仅建议在可信、隔离环境使用**）。
+3. **沙箱镜像过旧**  
+   若改过 **`kimi-cli/src/kimi_cli/config.py`**，须 **重建 sandbox 镜像** 并重新拉取/打 tag，否则 worker 仍用旧逻辑。
 
 ---
 

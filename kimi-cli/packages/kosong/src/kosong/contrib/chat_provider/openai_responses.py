@@ -45,6 +45,7 @@ from kosong.chat_provider.openai_common import (
     thinking_effort_to_reasoning_effort,
 )
 from kosong.contrib.chat_provider.common import ToolMessageConversion
+from kosong.contrib.chat_provider.tool_arguments_json import coerce_openai_tool_function_arguments_json
 from kosong.message import (
     AudioURLPart,
     ContentPart,
@@ -330,7 +331,9 @@ class OpenAIResponses:
         for tool_call in message.tool_calls or []:
             result.append(
                 {
-                    "arguments": tool_call.function.arguments or "{}",
+                    "arguments": coerce_openai_tool_function_arguments_json(
+                        tool_call.function.arguments
+                    ),
                     "call_id": tool_call.id,
                     "name": tool_call.function.name,
                     "type": "function_call",

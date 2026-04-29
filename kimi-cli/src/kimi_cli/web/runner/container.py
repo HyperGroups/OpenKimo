@@ -44,6 +44,7 @@ _SANDBOX_ENV_VARS = [
     "LLM_PROVIDER",
     "LLM_THINKING",
     "LLM_TEMPERATURE",
+    "KIMI_DEFAULT_YOLO",
     # Session / runtime
     "KIMI_SHARE_DIR",
     "KIMI_SESSIONS_DIR",
@@ -79,25 +80,14 @@ def _canonical_posix_mount(path: str) -> str:
         return s if s.startswith("/") else f"/{s}"
 
 
-def _host_bind_source_for_guest_mount(cont_mount: str) -> str | None:
-    """Resolve the Docker *host* path backing ``cont_mount`` inside this namespaces.
-
-    When the gateway runs **inside** a container but spawns sibling containers via
-    ``docker.sock`` on the host, ``docker run -v`` paths refer to the **host**
-    filesystem. A naive ``KIMI_SESSION_DATA_DIR=./data/sessions`` is resolved relative
-    to an irrelevant working directory inside the gateway, so sandbox containers get
-    an empty bind mount → ``load_session_by_id`` fails and the worker exits with 1.
-
-    Linux exposes the host source of a bind mount in ``/proc/self/mountinfo``;
-    we read the last matching entry for ``cont_mount`` (most recent wins).
-    """
+def _host_bind_source_exact(cont_mount: str) -> str | None:
+    """Exact mount-point match only (Linux mountinfo field 4 == cont_mount)."""
     target = _canonical_posix_mount(cont_mount)
     last: str | None = None
     try:
         with open("/proc/self/mountinfo", encoding="utf-8") as f:
             for line in f:
                 parts = line.split()
-                # Per proc(5): ... <root within fs> <mount point> ...
                 if len(parts) < 5:
                     continue
                 if parts[4] == target:
@@ -105,6 +95,72 @@ def _host_bind_source_for_guest_mount(cont_mount: str) -> str | None:
     except OSError:
         return None
     return last
+
+
+def _mountinfo_host_path_for_target(mount_point: str) -> str | None:
+    """Resolve host-side bind source for ``mount_point`` including subdirectories."""
+    try:
+        target = Path(mount_point).resolve()
+    except OSError:
+        return None
+
+    best: tuple[int, Path] | None = None
+    try:
+        with open("/proc/self/mountinfo", encoding="utf-8") as f:
+            for line in f:
+                sep = line.find(" - ")
+                if sep == -1:
+                    continue
+                before = line[:sep].split()
+                if len(before) < 5:
+                    continue
+                root_raw = before[3]
+                mpoint_raw = before[4]
+                try:
+                    mpoint = Path(mpoint_raw).resolve()
+                except OSError:
+                    continue
+                if target == mpoint:
+                    try:
+                        return str(Path(root_raw).resolve())
+                    except OSError:
+                        return root_raw
+                try:
+                    rel = target.relative_to(mpoint)
+                except ValueError:
+                    continue
+                host_candidate = Path(root_raw) / rel
+                try:
+                    host_resolved = host_candidate.resolve()
+                except OSError:
+                    host_resolved = host_candidate
+                score = len(str(mpoint))
+                if best is None or score > best[0]:
+                    best = (score, host_resolved)
+    except OSError:
+        return None
+    return str(best[1]) if best else None
+
+
+def _resolve_sandbox_bind_source(share_dir: str) -> str:
+    """Left-hand side of ``docker run -v`` for session data (host filesystem path)."""
+    override = os.environ.get("KIMI_SESSION_BIND_SOURCE", "").strip()
+    if override:
+        return str(Path(override).resolve())
+
+    share_resolved = Path(share_dir).resolve()
+    host_from_proc = (
+        _mountinfo_host_path_for_target(str(share_resolved))
+        or _host_bind_source_exact(str(share_resolved))
+    )
+    if host_from_proc:
+        return host_from_proc
+
+    raw = os.environ.get("KIMI_SESSION_DATA_DIR", "").strip()
+    if raw:
+        return str(Path(raw).resolve())
+
+    return str(share_resolved)
 
 
 class ContainerSessionProcess(SessionProcess):
@@ -224,16 +280,13 @@ class ContainerSessionProcess(SessionProcess):
         # as the gateway itself.
         share_dir = os.environ.get("KIMI_SHARE_DIR", "/data/sessions")
         env_host = os.environ.get("KIMI_SESSION_DATA_DIR", "").strip()
-        host_share_dir = _host_bind_source_for_guest_mount(share_dir)
-        if host_share_dir is None:
-            host_share_dir = env_host if env_host else share_dir
-        else:
-            if env_host and env_host not in (host_share_dir, share_dir):
-                logger.debug(
-                    "Using host session bind {resolved} from mountinfo (KIMI_SESSION_DATA_DIR was {env})",
-                    resolved=host_share_dir,
-                    env=env_host or "(unset)",
-                )
+        host_share_dir = _resolve_sandbox_bind_source(share_dir)
+        if env_host and env_host not in (host_share_dir, share_dir):
+            logger.debug(
+                "Using host session bind {resolved} (KIMI_SESSION_DATA_DIR was {env})",
+                resolved=host_share_dir,
+                env=env_host or "(unset)",
+            )
         cmd.extend(["-v", f"{host_share_dir}:{share_dir}"])
 
         # Mount custom skills directory if configured

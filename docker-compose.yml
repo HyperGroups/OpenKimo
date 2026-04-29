@@ -7,6 +7,10 @@ services:
       dockerfile: Dockerfile.gateway
     container_name: kimi-gateway
     restart: unless-stopped
+    # 与 compose 同目录的 .env：既参与 ${VAR} 展开，也注入容器（后者可被下方 environment 覆盖同名字段）
+    env_file:
+      - path: .env
+        required: false
     ports:
       - "${KIMI_WEB_PORT:-5494}:5494"
     volumes:
@@ -15,29 +19,38 @@ services:
       # Local UI plugins — drop .js files here, access at /plugins/<filename>
       - ${UI_PLUGINS_DIR:-./plugins}:/app/src/kimi_cli/web/static/plugins
     environment:
+      # Host-only proxy lines in .env (e.g. 127.0.0.1:7890) break HTTP clients inside the
+      # gateway container. Explicitly clear so env_file cannot leave broken proxy settings.
+      - HTTP_PROXY=
+      - HTTPS_PROXY=
+      - http_proxy=
+      - https_proxy=
+      - ALL_PROXY=
       # LLM Configuration (at least one provider is required)
       - KIMI_API_KEY=${KIMI_API_KEY:-}
       - KIMI_BASE_URL=${KIMI_BASE_URL:-https://api.moonshot.cn/v1}
       - KIMI_MODEL_NAME=${KIMI_MODEL_NAME:-kimi-k2}
       - KIMI_MODEL_MAX_CONTEXT_SIZE=${KIMI_MODEL_MAX_CONTEXT_SIZE:-}
-      # OPENAI_*：不向容器注入 api.openai.com 默认值——仅用百炼时请保持 OPENAI_* 为空，避免污染环境变量；
-      # 若使用 OpenAI 官方 API，须在 .env 中显式设置 OPENAI_BASE_URL=https://api.openai.com/v1
+      # OPENAI_*：不向容器注入 api.openai.com 默认值——仅用百炼时请保持 OPENAI_* 为空；
+      # 若使用官方 OpenAI，须在 .env 中显式设置 OPENAI_BASE_URL=https://api.openai.com/v1
       - OPENAI_API_KEY=${OPENAI_API_KEY:-}
       - OPENAI_BASE_URL=${OPENAI_BASE_URL:-}
       - OPENAI_MODEL_NAME=${OPENAI_MODEL_NAME:-}
-      - OPENAI_MODEL_MAX_CONTEXT_SIZE=${OPENAI_MODEL_MAX_CONTEXT_SIZE:-}
+      - OPENAI_MODEL_MAX_CONTEXT_SIZE=${OPENAI_MODEL_MAX_CONTEXT_SIZE:-128000}
       - DASHSCOPE_API_KEY=${DASHSCOPE_API_KEY:-}
       - DASHSCOPE_BASE_URL=${DASHSCOPE_BASE_URL:-}
       - DASHSCOPE_MODEL_NAME=${DASHSCOPE_MODEL_NAME:-}
       - DASHSCOPE_MODEL=${DASHSCOPE_MODEL:-}
-      - DASHSCOPE_MODEL_MAX_CONTEXT_SIZE=${DASHSCOPE_MODEL_MAX_CONTEXT_SIZE:-}
+      - DASHSCOPE_MODEL_MAX_CONTEXT_SIZE=${DASHSCOPE_MODEL_MAX_CONTEXT_SIZE:-131072}
       - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
       - ANTHROPIC_BASE_URL=${ANTHROPIC_BASE_URL:-https://api.anthropic.com}
       - ANTHROPIC_MODEL_NAME=${ANTHROPIC_MODEL_NAME:-}
-      - ANTHROPIC_MODEL_MAX_CONTEXT_SIZE=${ANTHROPIC_MODEL_MAX_CONTEXT_SIZE:-}
+      - ANTHROPIC_MODEL_MAX_CONTEXT_SIZE=${ANTHROPIC_MODEL_MAX_CONTEXT_SIZE:-200000}
       - LLM_PROVIDER=${LLM_PROVIDER:-kimi}
       - LLM_THINKING=${LLM_THINKING:-false}
       - LLM_TEMPERATURE=${LLM_TEMPERATURE:-0.7}
+      # When true, auto-approve Shell / writes (YOLO). Use only in trusted/dev sandboxes.
+      - KIMI_DEFAULT_YOLO=${KIMI_DEFAULT_YOLO:-false}
 
       # Web Server Security
       - KIMI_WEB_SESSION_TOKEN=${KIMI_WEB_SESSION_TOKEN}

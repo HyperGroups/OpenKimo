@@ -2,6 +2,7 @@
 
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import { CodeBlockExecutionToolbar } from "./code-block-run";
 import {
   CheckIcon,
   ChevronDownIcon,
@@ -16,9 +17,9 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
+import { CodeBlockContext } from "./code-block-context";
 import {
   type ComponentProps,
-  createContext,
   type HTMLAttributes,
   useCallback,
   useContext,
@@ -35,14 +36,6 @@ type CodeBlockProps = HTMLAttributes<HTMLDivElement> & {
   language?: string;
   showLineNumbers?: boolean;
 };
-
-type CodeBlockContextType = {
-  code: string;
-};
-
-const CodeBlockContext = createContext<CodeBlockContextType>({
-  code: "",
-});
 
 // Detect and strip prefixed line numbers coming from tools like ReadFile (cat -n style)
 const LINE_NO_PATTERNS: RegExp[] = [
@@ -394,6 +387,7 @@ export const CodeBlock = ({
             </Tooltip>
           )}
           {language === "html" && <CodeBlockPreviewButton />}
+          <CodeBlockExecutionToolbar language={language} />
           <CodeBlockDownloadButton language={language} />
           <CodeBlockCopyButton />
           {children}

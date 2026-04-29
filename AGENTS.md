@@ -60,6 +60,15 @@ Child sandbox containers need `-v HOST_PATH:GUEST_PATH` paths that resolve on th
 
 **Prefer** letting the gateway resolve the host bind source via **`/proc/self/mountinfo`** for **`KIMI_SHARE_DIR`** (implemented in [`kimi-cli/src/kimi_cli/web/runner/container.py`](kimi-cli/src/kimi_cli/web/runner/container.py)). You can still set an absolute host **`KIMI_SESSION_DATA_DIR`** if required.
 
+## Agent execution (`Shell` tool vs “only write files”)
+
+Kimi **`Shell`** runs arbitrary commands inside the sandbox; by default (**`default_yolo = false`** in `data/sessions/config.toml`) each run goes through **approval** (YOLO auto-approve is off). The **`Write`/file tools can succeed** while **`Shell`** appears “stuck” or the model refuses with “please run locally”—that is consistent with approvals not being granted, or with the assistant choosing not to call **`Shell`**.
+
+- **Interactive UI**: Approve Shell requests when prompted.
+- **`KIMI_DEFAULT_YOLO`**: Gateway and sandbox inherit this env; when set to `true`, [`apply_kimi_web_env_overrides`](kimi-cli/src/kimi_cli/config.py) forces **`default_yolo = true`** so tools auto-approve (use **only** in isolated/trusted setups). Compose default is `false` (see **`docker-compose.yml`**).
+
+Rebuild **both** gateway and sandbox images after changing **`kimi-cli`** so workers pick up **`apply_kimi_web_env_overrides`**.
+
 ## Sandbox image must match gateway `kimi-cli` (DashScope / 401 symptoms)
 
 Wire **sessions run `kimi_cli` inside the sandbox** (`SANDBOX_IMAGE`; default **`ghcr.io/j0x7c4/kimi-agent-sandbox:latest`**), which **embeds** `kimi-cli/src/` **at sandbox image build time**. The gateway image rebuild alone does **not** update GHCR-hosted sandbox binaries you may still be pulling.
@@ -82,6 +91,7 @@ The image installs `kimi-cli` **from source** under `/app/src` and registers a m
 | Doc | Contents |
 |-----|----------|
 | [`docs/deployment-fixes.md`](docs/deployment-fixes.md) | Container/Kimi migration fixes (Docker CLI arch, volumes, static path, gateway token warnings, etc.) |
+| [`docs/openkimo-dev-troubleshooting.md`](docs/openkimo-dev-troubleshooting.md) | CN: dual `kimi-cli` trees, Docker build proxy, sandbox vs gateway rebuilds, DashScope `function.arguments`, Web UI **`ReadMediaFile`/生成的图片**，浏览器扩展噪声，Cursor 路径混淆 |
 | [`kimi-cli/AGENTS.md`](kimi-cli/AGENTS.md) | Kimi Code CLI internals (Soul, Wire, tools, MCP) |
 
 **Triage heuristic for agents:** If CI or Docker reports TypeScript **`@/lib/*`** missing, check **`.gitignore`** and the **presence of `kimi-cli/web/src/lib`** before changing `Dockerfile.gateway` or dependencies. If chat fails right after **“Connecting to session…”** with gateway logs **`Process exited with 1`** and sandbox startup text on stderr, verify **session bind mounts** for nested `docker run` (see above).

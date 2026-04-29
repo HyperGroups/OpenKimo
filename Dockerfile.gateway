@@ -11,13 +11,18 @@
 FROM node:20-slim AS web-builder
 WORKDIR /build
 
+# Same as deps stage: avoid broken localhost proxy during npm fetch
+ENV HTTP_PROXY= HTTPS_PROXY= ALL_PROXY= http_proxy= https_proxy= all_proxy=
+
 # Install dependencies
 COPY kimi-cli/web/package.json kimi-cli/web/package-lock.json ./
-RUN npm ci --ignore-scripts && npm rebuild
+RUN unset HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy NO_PROXY no_proxy ; \
+    npm ci --ignore-scripts && npm rebuild
 
 # Copy source and build
 COPY kimi-cli/web/ ./
-RUN npm run build
+RUN unset HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy NO_PROXY no_proxy ; \
+    npm run build
 
 # -----------------------------------------------------------
 # Stage 2: Install Python dependencies
@@ -25,20 +30,26 @@ RUN npm run build
 FROM python:3.12-slim-bookworm AS deps
 WORKDIR /deps
 
+# BuildKit forwards the host's HTTP(S)_PROXY; localhost proxies (e.g. 127.0.0.1:7890) are unreachable
+# inside the build container and make pip fail with ProxyError. Clear for this stage only.
+ENV HTTP_PROXY= HTTPS_PROXY= ALL_PROXY= http_proxy= https_proxy= all_proxy=
+
 # Copy package files
 COPY kimi-cli/pyproject.toml kimi-cli/uv.lock ./
 COPY kimi-cli/packages/ ./packages/
 COPY kimi-cli/sdks/ ./sdks/
 
 # Install uv and project dependencies (including workspace packages)
-RUN pip install --no-cache-dir uv \
+RUN unset HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy NO_PROXY no_proxy ; \
+    pip install --no-cache-dir --proxy "" uv \
     && uv pip install --system -r pyproject.toml \
     && uv pip install --system --no-deps \
         ./packages/kosong \
         ./packages/kaos
 
 # Install Docker SDK for container orchestration
-RUN pip install --no-cache-dir docker>=7.0.0
+RUN unset HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy NO_PROXY no_proxy ; \
+    pip install --no-cache-dir --proxy "" docker>=7.0.0
 
 # -----------------------------------------------------------
 # Stage 3: Final gateway image
@@ -46,17 +57,16 @@ RUN pip install --no-cache-dir docker>=7.0.0
 FROM python:3.12-slim-bookworm
 WORKDIR /app
 
-# Install runtime system dependencies (git + docker CLI for container orchestration)
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends git curl ca-certificates \
-    && rm -rf /var/lib/apt/lists/* \
-    && DOCKER_ARCH=$(dpkg --print-architecture) \
-    && if [ "$DOCKER_ARCH" = "arm64" ]; then DOCKER_ARCH="aarch64"; \
-       elif [ "$DOCKER_ARCH" = "amd64" ]; then DOCKER_ARCH="x86_64"; fi \
-    && curl -fsSL "https://download.docker.com/linux/static/stable/${DOCKER_ARCH}/docker-27.3.1.tgz" \
-       | tar xz -C /tmp --strip-components=1 docker/docker \
-    && mv /tmp/docker /usr/local/bin/docker \
-    && chmod +x /usr/local/bin/docker
+# curl/apt would otherwise use host proxy to 127.0.0.1 and fail
+ENV HTTP_PROXY= HTTPS_PROXY= ALL_PROXY= http_proxy= https_proxy= all_proxy=
+
+COPY scripts/docker-gateway-install-deps.sh /tmp/docker-gateway-install-deps.sh
+
+# Install runtime system dependencies (git + docker CLI for container orchestration).
+# Script: apt retries against debian CDN flakes; bash avoids dash/RUN quoting issues.
+RUN chmod +x /tmp/docker-gateway-install-deps.sh \
+    && /bin/bash /tmp/docker-gateway-install-deps.sh \
+    && rm -f /tmp/docker-gateway-install-deps.sh
 
 # Copy Python packages from deps stage
 COPY --from=deps /usr/local/lib/python3.12/site-packages /usr/local/lib/python3.12/site-packages

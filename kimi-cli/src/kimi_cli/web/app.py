@@ -45,11 +45,13 @@ from kimi_cli.web.auth import (
 )
 from kimi_cli.web.runner.process import KimiCLIRunner
 
-# Container mode imports
+# Container mode imports (sessions API uses lazy imports so this can fail without breaking the app entrypoint)
+_CONTAINER_IMPORT_ERROR: BaseException | None = None
 try:
     from kimi_cli.web.runner.container import ContainerRunner
-except Exception:
+except Exception as _e:
     ContainerRunner = None  # type: ignore[misc,assignment]
+    _CONTAINER_IMPORT_ERROR = _e
 
 # Configure logging based on LOG_LEVEL environment variable
 _log_level = os.environ.get("LOG_LEVEL", "WARNING").upper()
@@ -145,6 +147,11 @@ def create_app(
 
     session_token = session_token if session_token is not None else env_token
     allowed_origins = allowed_origins if allowed_origins is not None else env_origins
+    # ``normalize_allowed_origins("")`` returns []. Treat that like "unset" so origin checks
+    # match CORS fallback (localhost regex). Otherwise ``enforce_origin`` + ``[]`` rejects
+    # every Origin — browsers always send Origin on WebSockets → 403 before token validation.
+    if allowed_origins is not None and len(allowed_origins) == 0:
+        allowed_origins = None
     enforce_origin = enforce_origin if enforce_origin is not None else env_enforce_origin
     restrict_sensitive_apis = (
         restrict_sensitive_apis if restrict_sensitive_apis is not None else env_restrict_sensitive
@@ -185,6 +192,12 @@ def create_app(
                 },
             )
         else:
+            if use_containers and ContainerRunner is None:
+                logger.error(
+                    "KIMI_USE_CONTAINERS is set but the container runner could not be imported; "
+                    "using local KimiCLIRunner instead. Error: {err}",
+                    err=_CONTAINER_IMPORT_ERROR,
+                )
             runner = KimiCLIRunner()
         app.state.runner = runner
         runner.start()
@@ -222,8 +235,13 @@ def create_app(
         "allow_methods": ["*"],
         "allow_headers": ["*"],
     }
+    # ``allow_origins=['*']`` with ``allow_credentials=True`` violates the CORS spec; Starlette
+    # may reject connections (WebSocket upgrade often surfaces as 403 in access logs).
     if allowed_origins:
-        cors_kwargs["allow_origins"] = allowed_origins
+        if "*" in allowed_origins:
+            cors_kwargs["allow_origin_regex"] = r"https?://[^\s]+"
+        else:
+            cors_kwargs["allow_origins"] = allowed_origins
     else:
         cors_kwargs["allow_origin_regex"] = DEFAULT_ALLOWED_ORIGIN_REGEX.pattern
 
@@ -251,7 +269,12 @@ def create_app(
     @application.get("/healthz")
     async def health_probe() -> dict[str, Any]:  # pyright: ignore[reportUnusedFunction]
         """Health check endpoint."""
-        return {"status": "ok"}
+        payload: dict[str, Any] = {"status": "ok"}
+        if _load_env_flag("KIMI_USE_CONTAINERS"):
+            sock = Path("/var/run/docker.sock")
+            docker_ok = await asyncio.to_thread(sock.exists)
+            payload["checks"] = {"docker_socket_present": docker_ok}
+        return payload
 
     # SPA catch-all: handles both static assets and client-side routes.
     #

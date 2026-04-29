@@ -274,19 +274,99 @@ class Config(BaseModel):
         return self
 
 
-def apply_env_fallback_if_models_empty(config: Config) -> None:
-    """When ``config.toml`` has no ``[models]``, merge provider/model entries from env vars.
+def _inject_openai_compat_provider_and_models_from_env(config: Config) -> str | None:
+    """Populate ``providers['openai']`` + one model row from OPENAI_/DASHSCOPE_* env vars.
 
-    The web layer (``GET /api/config/``) already synthesizes models from the same env rules
-    when the file is empty. ``KimiCLI.create`` and wire workers only called
-    :func:`load_config`, so they saw empty ``models`` / ``default_model`` and fell back to a
-    placeholder **kimi** provider; :func:`augment_provider_with_env_vars` then only applied
-    ``KIMI_*`` vars, ignoring ``DASHSCOPE_*`` / ``OPENAI_*``. That produced 401s despite a
-    valid DashScope key in the container environment.
+    Returns:
+        Catalog key inserted (``model_name``), or ``None`` if env has no compat key material.
+    """
+    import os
+
+    openai_key = os.environ.get("OPENAI_API_KEY") or os.environ.get("DASHSCOPE_API_KEY")
+    if not openai_key or not str(openai_key).strip():
+        return None
+
+    model_name = (
+        os.environ.get("OPENAI_MODEL_NAME")
+        or os.environ.get("DASHSCOPE_MODEL_NAME")
+        or os.environ.get("DASHSCOPE_MODEL")
+        or "gpt-4o"
+    )
+    oo = os.environ.get("OPENAI_MODEL_MAX_CONTEXT_SIZE")
+    ds = os.environ.get("DASHSCOPE_MODEL_MAX_CONTEXT_SIZE")
+    if oo is not None and str(oo).strip() != "":
+        max_ctx = int(oo)
+    elif ds is not None and str(ds).strip() != "":
+        max_ctx = int(ds)
+    else:
+        max_ctx = 128000
+
+    base_url, _applied_src = resolve_openai_compat_base_url_env()
+    if not base_url:
+        base_url = "https://api.openai.com/v1"
+
+    config.providers["openai"] = LLMProvider(
+        type="openai_legacy",
+        base_url=base_url.rstrip("/"),
+        api_key=SecretStr(""),
+    )
+    om = LLMModel(provider="openai", model=model_name, max_context_size=max_ctx)
+    caps_o = derive_model_capabilities(om)
+    config.models[model_name] = om.model_copy(update={"capabilities": caps_o or None})
+    return model_name
+
+
+def _repoint_default_when_kimi_unusable_but_dash_available(config: Config) -> None:
+    """Fix configs that still default to kimi while ``KIMI_API_KEY`` is unset.
+
+    Typical case: legacy ``config.toml`` after switching to DashScope-only in ``.env`` —
+    ``augment_provider_with_env_vars`` never fills kimi keys, yielding upstream 401 errors.
+    """
+    import os
+
+    if not config.default_model or config.default_model not in config.models:
+        return
+
+    kimi_key = (os.environ.get("KIMI_API_KEY") or "").strip()
+    dash_open = (
+        (os.environ.get("OPENAI_API_KEY") or "").strip()
+        or (os.environ.get("DASHSCOPE_API_KEY") or "").strip()
+    )
+
+    cur = config.models[config.default_model]
+    if cur.provider != "kimi":
+        return
+    if kimi_key:
+        return
+    if not dash_open:
+        return
+
+    for name, mdl in config.models.items():
+        if mdl.provider == "openai":
+            config.default_model = name
+            return
+
+    injected = _inject_openai_compat_provider_and_models_from_env(config)
+    if injected is not None:
+        config.default_model = injected
+
+
+def apply_env_fallback_if_models_empty(config: Config) -> None:
+    """Merge provider/model entries from env when absent in file, or fix kimi/Dash mismatches.
+
+    When ``config.toml`` has no ``[models]``, synthesize rows from ``KIMI_*`` /
+    ``OPENAI_*`` / ``DASHSCOPE_*`` / ``ANTHROPIC_*`` (same rule as ``GET /api/config/``).
+
+    When ``[models]`` exists but ``default_model`` still points at **kimi** while
+    ``KIMI_API_KEY`` is empty yet an OpenAI-compat key (``OPENAI_API_KEY`` or
+    ``DASHSCOPE_API_KEY``) is set, repoint the default so
+    :func:`augment_provider_with_env_vars` can apply ``DASHSCOPE_*`` / ``OPENAI_*``
+    (not only ``KIMI_*``).
     """
     import os
 
     if config.models:
+        _repoint_default_when_kimi_unusable_but_dash_available(config)
         return
 
     def env_int(env_key: str, default_if_missing: str) -> int:
@@ -310,33 +390,7 @@ def apply_env_fallback_if_models_empty(config: Config) -> None:
         config.models[model_name] = mk.model_copy(update={"capabilities": caps or None})
 
     # OpenAI (incl. Alibaba DashScope OpenAI-compatible)
-    openai_key = os.environ.get("OPENAI_API_KEY") or os.environ.get("DASHSCOPE_API_KEY")
-    if openai_key and str(openai_key).strip():
-        model_name = (
-            os.environ.get("OPENAI_MODEL_NAME")
-            or os.environ.get("DASHSCOPE_MODEL_NAME")
-            or os.environ.get("DASHSCOPE_MODEL")
-            or "gpt-4o"
-        )
-        oo = os.environ.get("OPENAI_MODEL_MAX_CONTEXT_SIZE")
-        ds = os.environ.get("DASHSCOPE_MODEL_MAX_CONTEXT_SIZE")
-        if oo is not None and str(oo).strip() != "":
-            max_ctx = int(oo)
-        elif ds is not None and str(ds).strip() != "":
-            max_ctx = int(ds)
-        else:
-            max_ctx = 128000
-        base_url, _applied_src = resolve_openai_compat_base_url_env()
-        if not base_url:
-            base_url = "https://api.openai.com/v1"
-        config.providers["openai"] = LLMProvider(
-            type="openai_legacy",
-            base_url=base_url.rstrip("/"),
-            api_key=SecretStr(""),
-        )
-        om = LLMModel(provider="openai", model=model_name, max_context_size=max_ctx)
-        caps_o = derive_model_capabilities(om)
-        config.models[model_name] = om.model_copy(update={"capabilities": caps_o or None})
+    _inject_openai_compat_provider_and_models_from_env(config)
 
     # Anthropic
     if (os.environ.get("ANTHROPIC_API_KEY") or "").strip():
@@ -365,6 +419,28 @@ def apply_env_fallback_if_models_empty(config: Config) -> None:
         if picked is None:
             picked = next(iter(config.models.keys()))
         config.default_model = picked
+
+
+def apply_kimi_web_env_overrides(config: Config) -> None:
+    """Apply gateway/container overrides from env on top of ``config.toml``.
+
+    Used by OpenKimo / ``docker-compose`` so operators can tune behavior without editing
+    the shared volume ``config.toml``.
+
+    Env:
+        KIMI_DEFAULT_YOLO: when set (non-empty), forces ``default_yolo`` ("true"/"1"/… or "false").
+        Clearing or unset keeps the value from the loaded file.
+    """
+    import os
+
+    raw = os.environ.get("KIMI_DEFAULT_YOLO")
+    if raw is None or str(raw).strip() == "":
+        return
+    lv = str(raw).strip().lower()
+    if lv in ("1", "true", "yes", "on"):
+        config.default_yolo = True
+    elif lv in ("0", "false", "no", "off"):
+        config.default_yolo = False
 
 
 def get_config_file() -> Path:
@@ -418,6 +494,7 @@ def load_config(config_file: Path | None = None) -> Config:
         config.is_from_default_location = is_default_config_file
         config.source_file = config_file
         apply_env_fallback_if_models_empty(config)
+        apply_kimi_web_env_overrides(config)
         return config
 
     try:
@@ -436,6 +513,7 @@ def load_config(config_file: Path | None = None) -> Config:
     config.is_from_default_location = is_default_config_file
     config.source_file = config_file
     apply_env_fallback_if_models_empty(config)
+    apply_kimi_web_env_overrides(config)
     return config
 
 
@@ -477,6 +555,7 @@ def load_config_from_string(config_string: str) -> Config:
     config.is_from_default_location = False
     config.source_file = None
     apply_env_fallback_if_models_empty(config)
+    apply_kimi_web_env_overrides(config)
     return config
 
 

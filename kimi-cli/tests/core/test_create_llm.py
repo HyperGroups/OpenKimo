@@ -7,7 +7,76 @@ from kosong.contrib.chat_provider.openai_responses import OpenAIResponses
 from pydantic import SecretStr
 
 from kimi_cli.config import LLMModel, LLMProvider
-from kimi_cli.llm import augment_provider_with_env_vars, create_llm
+from kimi_cli.llm import (
+    DASHSCOPE_OPENAI_COMPAT_BASE_URL_DEFAULT,
+    augment_provider_with_env_vars,
+    create_llm,
+)
+
+
+def test_augment_dashscope_only_skips_openai_base_url(monkeypatch):
+    """Compose often sets OPENAI_BASE_URL=api.openai.com; only-DashScope credentials must still hit Alibaba."""
+    provider = LLMProvider(
+        type="openai_legacy",
+        base_url="https://stub.test/v1",
+        api_key=SecretStr("orig"),
+    )
+    model = LLMModel(
+        provider="openai",
+        model="gpt-4o",
+        max_context_size=128000,
+    )
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.setenv("DASHSCOPE_API_KEY", "sk-dash-only")
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://api.openai.com/v1")
+    monkeypatch.delenv("DASHSCOPE_BASE_URL", raising=False)
+
+    augment_provider_with_env_vars(provider, model)
+
+    assert provider.base_url == DASHSCOPE_OPENAI_COMPAT_BASE_URL_DEFAULT
+    assert provider.api_key.get_secret_value() == "sk-dash-only"
+
+
+def test_augment_openai_and_dashscope_prefers_dash_when_not_openai_provider(monkeypatch):
+    """Placeholder OPENAI_API_KEY plus real DashScope — default must not hit api.openai.com."""
+    provider = LLMProvider(
+        type="openai_legacy",
+        base_url="https://api.openai.com/v1",
+        api_key=SecretStr("sk-bad-openai-placeholder"),
+    )
+    model = LLMModel(
+        provider="openai",
+        model="gpt-4o",
+        max_context_size=128000,
+    )
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-invalid-openai")
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://api.openai.com/v1")
+    monkeypatch.setenv("DASHSCOPE_API_KEY", "sk-dash-real")
+    monkeypatch.delenv("DASHSCOPE_BASE_URL", raising=False)
+    monkeypatch.delenv("LLM_PROVIDER", raising=False)
+
+    augment_provider_with_env_vars(provider, model)
+
+    assert provider.base_url == DASHSCOPE_OPENAI_COMPAT_BASE_URL_DEFAULT
+    assert provider.api_key.get_secret_value() == "sk-dash-real"
+
+
+def test_augment_openai_and_dashscope_respects_explicit_openai_provider(monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-real-openai")
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://api.openai.com/v1")
+    monkeypatch.setenv("DASHSCOPE_API_KEY", "sk-dash")
+    monkeypatch.setenv("LLM_PROVIDER", "openai")
+    provider = LLMProvider(
+        type="openai_legacy",
+        base_url="https://stub.test/v1",
+        api_key=SecretStr("x"),
+    )
+    model = LLMModel(provider="openai", model="gpt-4o", max_context_size=128000)
+
+    augment_provider_with_env_vars(provider, model)
+
+    assert provider.base_url == "https://api.openai.com/v1"
+    assert provider.api_key.get_secret_value() == "sk-real-openai"
 
 
 def test_augment_provider_with_env_vars_kimi(monkeypatch):

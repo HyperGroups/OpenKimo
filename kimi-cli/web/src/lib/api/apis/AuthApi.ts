@@ -1,17 +1,21 @@
-import { getAuthHeader } from "../../auth";
+import { getAuthHeader, getAuthToken, setAuthToken } from "../../auth";
 import { getApiBaseUrl } from "../../../hooks/utils";
 
 export interface UserInfo {
   user_id: string;
   username: string;
   role: string;
+  /** Present on successful login; opaque session id for WebSocket `?token=` when gateway token is set */
+  session_token?: string;
 }
+
+export type LoginResult = UserInfo & { session_token: string };
 
 function apiUrl(path: string): string {
   return `${getApiBaseUrl()}${path}`;
 }
 
-export async function login(username: string, password: string): Promise<UserInfo> {
+export async function login(username: string, password: string): Promise<LoginResult> {
   const resp = await fetch(apiUrl("/api/auth/login"), {
     method: "POST",
     headers: {
@@ -37,7 +41,23 @@ export async function login(username: string, password: string): Promise<UserInf
     throw new Error(message);
   }
 
-  return resp.json() as Promise<UserInfo>;
+  return resp.json() as Promise<LoginResult>;
+}
+
+/** When logged in via HttpOnly cookie but ``kimi_auth_token`` is absent (upgrade / new tab). */
+export async function hydrateWsAuthTokenIfNeeded(): Promise<void> {
+  if (typeof window === "undefined" || getAuthToken()) return;
+  const resp = await fetch(apiUrl("/api/auth/ws-token"), {
+    credentials: "include",
+    headers: {
+      ...getAuthHeader(),
+    },
+  });
+  if (!resp.ok) return;
+  const data = (await resp.json()) as { session_token?: string };
+  if (data.session_token) {
+    setAuthToken(data.session_token);
+  }
 }
 
 export async function logout(): Promise<void> {

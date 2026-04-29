@@ -10,10 +10,19 @@
 
 FROM python:3.12-slim-bookworm
 
-# -----------------------------------------------------------
-# 安装系统依赖
-# -----------------------------------------------------------
-RUN apt-get update \
+# Build-time proxy: pass --build-arg HTTP_PROXY=http://host.docker.internal:7890 (or 172.17.0.1:7890 on
+# Linux Docker). localhost in the build container is NOT the host; remap in scripts/build-sandbox-image.sh.
+# When build-args are empty, unset clears BuildKit-injected localhost proxies so apt/pip use direct egress.
+ARG HTTP_PROXY=
+ARG HTTPS_PROXY=
+RUN set -eux; \
+    if [ -n "${HTTP_PROXY}" ]; then \
+      export HTTP_PROXY="${HTTP_PROXY}" HTTPS_PROXY="${HTTPS_PROXY}" \
+        http_proxy="${HTTP_PROXY}" https_proxy="${HTTPS_PROXY}"; \
+    else \
+      unset HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy NO_PROXY no_proxy || true; \
+    fi; \
+    apt-get update \
     && apt-get install -y --no-install-recommends \
         chromium \
         chromium-driver \
@@ -29,6 +38,7 @@ RUN apt-get update \
         ca-certificates \
         xdotool \
         ffmpeg \
+        imagemagick \
     && rm -rf /var/lib/apt/lists/*
 
 # -----------------------------------------------------------
@@ -37,14 +47,28 @@ RUN apt-get update \
 WORKDIR /deps
 
 # ML/AI 依赖体积大且很少变化，放在最前面以最大化层缓存命中率
-RUN pip install --no-cache-dir \
+RUN set -eux; \
+    if [ -n "${HTTP_PROXY}" ]; then \
+      export HTTP_PROXY="${HTTP_PROXY}" HTTPS_PROXY="${HTTPS_PROXY}" \
+        http_proxy="${HTTP_PROXY}" https_proxy="${HTTPS_PROXY}"; \
+    else \
+      unset HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy NO_PROXY no_proxy || true; \
+    fi; \
+    pip install --no-cache-dir \
     torch \
     torchvision \
     transformers \
     accelerate
 
 # 安装 Jupyter kernel 和科学计算包（同样较少变化）
-RUN pip install --no-cache-dir \
+RUN set -eux; \
+    if [ -n "${HTTP_PROXY}" ]; then \
+      export HTTP_PROXY="${HTTP_PROXY}" HTTPS_PROXY="${HTTPS_PROXY}" \
+        http_proxy="${HTTP_PROXY}" https_proxy="${HTTPS_PROXY}"; \
+    else \
+      unset HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy NO_PROXY no_proxy || true; \
+    fi; \
+    pip install --no-cache-dir \
     ipykernel \
     jupyter-client \
     matplotlib \
@@ -60,14 +84,28 @@ COPY kimi-cli/pyproject.toml kimi-cli/uv.lock ./
 COPY kimi-cli/packages/ ./packages/
 COPY kimi-cli/sdks/ ./sdks/
 
-RUN pip install --no-cache-dir uv \
+RUN set -eux; \
+    if [ -n "${HTTP_PROXY}" ]; then \
+      export HTTP_PROXY="${HTTP_PROXY}" HTTPS_PROXY="${HTTPS_PROXY}" \
+        http_proxy="${HTTP_PROXY}" https_proxy="${HTTPS_PROXY}"; \
+    else \
+      unset HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy NO_PROXY no_proxy || true; \
+    fi; \
+    pip install --no-cache-dir uv \
     && uv pip install --system -r pyproject.toml \
     && uv pip install --system --no-deps \
         ./packages/kosong \
         ./packages/kaos
 
 # 安装 Playwright 浏览器驱动
-RUN playwright install chromium \
+RUN set -eux; \
+    if [ -n "${HTTP_PROXY}" ]; then \
+      export HTTP_PROXY="${HTTP_PROXY}" HTTPS_PROXY="${HTTPS_PROXY}" \
+        http_proxy="${HTTP_PROXY}" https_proxy="${HTTPS_PROXY}"; \
+    else \
+      unset HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy NO_PROXY no_proxy || true; \
+    fi; \
+    playwright install chromium \
     && playwright install-deps chromium
 
 # -----------------------------------------------------------

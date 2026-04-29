@@ -9,7 +9,6 @@ from kosong.tooling import CallableTool2, ToolError, ToolOk, ToolReturnValue
 from pydantic import BaseModel, Field
 
 from kimi_cli.soul.agent import Runtime
-from kimi_cli.tools import SkipThisTool
 from kimi_cli.tools.file.utils import MEDIA_SNIFF_BYTES, FileType, detect_file_type
 from kimi_cli.tools.utils import load_desc
 from kimi_cli.utils.logging import logger
@@ -53,14 +52,12 @@ class ReadMediaFile(CallableTool2[Params]):
 
     def __init__(self, runtime: Runtime) -> None:
         capabilities = runtime.llm.capabilities if runtime.llm else set[str]()
-        if "image_in" not in capabilities and "video_in" not in capabilities:
-            raise SkipThisTool()
-
         description = load_desc(
             Path(__file__).parent / "read_media.md",
             {
                 "MAX_MEDIA_MEGABYTES": MAX_MEDIA_MEGABYTES,
                 "capabilities": capabilities,
+                "KIMI_OUTPUT_DIR": runtime.builtin_args.KIMI_OUTPUT_DIR,
             },
         )
         super().__init__(description=description)
@@ -139,11 +136,22 @@ class ReadMediaFile(CallableTool2[Params]):
             "edit images/videos via commands or scripts, read the result back immediately "
             "before continuing."
         )
+        model_note = ""
+        if file_type.kind == "image" and "image_in" not in self._capabilities:
+            model_note = (
+                " Preview is shown in the chat UI via a data URL; the current model profile "
+                "may not consume images on later turns."
+            )
+        elif file_type.kind == "video" and "video_in" not in self._capabilities:
+            model_note = (
+                " Preview is shown in the chat UI when supported; the current model profile "
+                "may not consume video on later turns."
+            )
         return ToolOk(
             output=wrapped,
             message=(
                 f"Loaded {file_type.kind} file `{path}` "
-                f"({file_type.mime_type}, {size} bytes{size_hint}).{note}"
+                f"({file_type.mime_type}, {size} bytes{size_hint}).{model_note}{note}"
             ),
         )
 
@@ -189,23 +197,6 @@ class ReadMediaFile(CallableTool2[Params]):
                         "third-party packages are installed in a virtual environment (venv)."
                     ),
                     brief="File not readable",
-                )
-
-            if file_type.kind == "image" and "image_in" not in self._capabilities:
-                return ToolError(
-                    message=(
-                        "The current model does not support image input. "
-                        "Tell the user to use a model with image input capability."
-                    ),
-                    brief="Unsupported media type",
-                )
-            if file_type.kind == "video" and "video_in" not in self._capabilities:
-                return ToolError(
-                    message=(
-                        "The current model does not support video input. "
-                        "Tell the user to use a model with video input capability."
-                    ),
-                    brief="Unsupported media type",
                 )
 
             return await self._read_media(p, file_type)

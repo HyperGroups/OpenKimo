@@ -14,6 +14,7 @@ from kimi_cli.web.db.crud import (
     get_user_by_username,
     verify_password,
 )
+from kimi_cli.web.auth import parse_bearer_token
 from kimi_cli.web.db.database import get_db
 from kimi_cli.web.user_auth import require_current_user
 
@@ -32,6 +33,8 @@ class UserResponse(BaseModel):
     user_id: str
     username: str
     role: str
+    # Set on login only: opaque session id (same as HttpOnly cookie); for WebSocket ?token=
+    session_token: str | None = None
 
 
 @router.post("/login", summary="Log in and obtain a session cookie")
@@ -67,7 +70,28 @@ async def login(body: LoginRequest, response: Response) -> UserResponse:
         user_id=user["id"],
         username=user["username"],
         role=user["role"],
+        session_token=token,
     )
+
+
+@router.get("/ws-token", summary="Session id for WebSocket ?token=")
+async def websocket_session_hint(
+    request: Request,
+    _user: dict[str, Any] = Depends(require_current_user),
+) -> dict[str, str]:
+    """Return the opaque ``kimi_session`` value for embedding in WS URLs.
+
+    The cookie is HttpOnly; this lets the SPA put the same value in ``?token=``.
+    """
+    raw = request.cookies.get(_COOKIE_NAME)
+    if not raw:
+        raw = parse_bearer_token(request.headers.get("authorization"))
+    if not raw:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="No session credential on request",
+        )
+    return {"session_token": raw}
 
 
 @router.post("/logout", summary="Log out and clear the session cookie")

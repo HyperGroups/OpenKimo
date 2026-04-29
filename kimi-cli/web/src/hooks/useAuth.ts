@@ -1,6 +1,12 @@
 import { useState, useEffect, useCallback } from "react";
-import { login as apiLogin, logout as apiLogout, getMe } from "../lib/api/apis/AuthApi";
+import {
+  hydrateWsAuthTokenIfNeeded,
+  login as apiLogin,
+  logout as apiLogout,
+  getMe,
+} from "../lib/api/apis/AuthApi";
 import type { UserInfo } from "../lib/api/apis/AuthApi";
+import { clearAuthToken, setAuthToken } from "../lib/auth";
 
 const CURRENT_USER_KEY = "kimi_current_user";
 
@@ -39,7 +45,9 @@ export function useAuth(): UseAuthReturn {
     let cancelled = false;
 
     getMe()
-      .then((user) => {
+      .then(async (user) => {
+        if (cancelled) return;
+        if (user) await hydrateWsAuthTokenIfNeeded();
         if (cancelled) return;
         setCurrentUser(user);
         saveUser(user);
@@ -60,15 +68,22 @@ export function useAuth(): UseAuthReturn {
   }, []);
 
   const login = useCallback(async (username: string, password: string): Promise<void> => {
-    const user = await apiLogin(username, password);
-    setCurrentUser(user);
-    saveUser(user);
+    const data = await apiLogin(username, password);
+    setAuthToken(data.session_token);
+    const userInfo: UserInfo = {
+      user_id: data.user_id,
+      username: data.username,
+      role: data.role,
+    };
+    setCurrentUser(userInfo);
+    saveUser(userInfo);
   }, []);
 
   const logout = useCallback(async (): Promise<void> => {
     try {
       await apiLogout();
     } finally {
+      clearAuthToken();
       setCurrentUser(null);
       saveUser(null);
     }

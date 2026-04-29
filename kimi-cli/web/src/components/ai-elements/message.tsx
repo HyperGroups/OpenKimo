@@ -39,8 +39,8 @@ import {
   VideoIcon,
   XIcon,
 } from "lucide-react";
-import type { ComponentProps, HTMLAttributes, ReactElement } from "react";
-import { createContext, memo, useContext, useEffect, useState } from "react";
+import type { ComponentProps, HTMLAttributes, ReactElement, ReactNode } from "react";
+import { Children, createContext, memo, useContext, useEffect, useState } from "react";
 import { Streamdown } from "streamdown";
 import {
   escapeHtmlOutsideCodeBlocks,
@@ -67,6 +67,8 @@ export const Message = ({ className, from, ...props }: MessageProps) => (
 
 export type MessageContentProps = HTMLAttributes<HTMLDivElement>;
 
+export type UserMessageContentProps = HTMLAttributes<HTMLDivElement>;
+
 export const MessageContent = ({
   children,
   className,
@@ -83,14 +85,16 @@ export const MessageContent = ({
   </div>
 );
 
-/** User message content with bubble styling */
-export type UserMessageContentProps = HTMLAttributes<HTMLDivElement>;
-
+/** User message: same Markdown pipeline as assistant so `![](url)` renders as images. */
 export const UserMessageContent = ({
   children,
   className,
   ...props
 }: UserMessageContentProps) => {
+  const text = Children.toArray(children)
+    .map((c) => (typeof c === "string" || typeof c === "number" ? String(c) : ""))
+    .join("");
+
   return (
     <div
       className={cn(
@@ -100,7 +104,19 @@ export const UserMessageContent = ({
       )}
       {...props}
     >
-      <div className="whitespace-pre-wrap break-words">{children}</div>
+      <Streamdown
+        className={cn(
+          "size-full wrap-break-word [&>*:first-child]:mt-0 [&>*:last-child]:mb-0",
+          streamdownRootClass,
+        )}
+        components={streamdownComponents}
+        mode="static"
+        parseIncompleteMarkdown={false}
+        rehypePlugins={safeRehypePlugins}
+        remarkPlugins={safeRemarkPlugins}
+      >
+        {escapeHtmlOutsideCodeBlocks(text)}
+      </Streamdown>
     </div>
   );
 };

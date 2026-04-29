@@ -1,4 +1,5 @@
 import copy
+import json
 import uuid
 from collections.abc import AsyncIterator, Sequence
 from typing import TYPE_CHECKING, Any, Self, Unpack, cast
@@ -30,6 +31,7 @@ from kosong.chat_provider.openai_common import (
     tool_to_openai,
 )
 from kosong.contrib.chat_provider.common import ToolMessageConversion
+from kosong.contrib.chat_provider.tool_arguments_json import coerce_openai_tool_function_arguments_json
 from kosong.message import ContentPart, Message, TextPart, ThinkPart, ToolCall, ToolCallPart
 from kosong.tooling import Tool
 
@@ -38,6 +40,30 @@ if TYPE_CHECKING:
     def type_check(openai_legacy: "OpenAILegacy"):
         _: ChatProvider = openai_legacy
         _: RetryableChatProvider = openai_legacy
+
+
+def _normalize_assistant_tool_calls_arguments_for_openai_compat(message: dict[str, Any]) -> None:
+    """Rewrite ``tool_calls[].function.arguments`` so providers accept the OpenAI wire shape.
+
+    Alibaba DashScope/Qwen *code* endpoints reject requests when ``function.arguments`` is missing,
+    empty, or not valid JSON (``InvalidParameter … must be in JSON format``). Kimi history can
+    contain ``None``, ``""``, double-encoded strings, or malformed fragments from partial streams.
+
+    Python's default ``json.dumps`` allows ``NaN``/``Infinity`` (non-RFC JSON); strict APIs reject
+    those payloads, so we always serialize with ``allow_nan=False`` and round-trip where needed.
+    """
+    if message.get("role") != "assistant":
+        return
+    tool_calls = message.get("tool_calls")
+    if not tool_calls or not isinstance(tool_calls, list):
+        return
+    for tc in tool_calls:
+        if not isinstance(tc, dict):
+            continue
+        fn = tc.get("function")
+        if not isinstance(fn, dict):
+            continue
+        fn["arguments"] = coerce_openai_tool_function_arguments_json(fn.get("arguments"))
 
 
 class OpenAILegacy:
@@ -215,6 +241,7 @@ class OpenAILegacy:
         dumped_message = message.model_dump(exclude_none=True)
         if reasoning_content and self._reasoning_key:
             dumped_message[self._reasoning_key] = reasoning_content
+        _normalize_assistant_tool_calls_arguments_for_openai_compat(dumped_message)
         return cast(ChatCompletionMessageParam, dumped_message)
 
 

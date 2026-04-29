@@ -34,12 +34,17 @@ import {
 } from "@/components/ui/tooltip";
 import { GlobalConfigControls } from "@/features/chat/global-config-controls";
 import {
+  COMPOSER_INSERT_EVENT,
+  type ComposerInsertDetail,
+} from "@/lib/composer-bus";
+import {
   type ChangeEvent,
   type KeyboardEvent,
   type ReactElement,
   type SyntheticEvent,
   memo,
   useCallback,
+  useEffect,
   useRef,
   useState,
 } from "react";
@@ -97,6 +102,31 @@ export const ChatPromptComposer = memo(function ChatPromptComposerComponent({
   const attachmentContext = usePromptInputAttachments();
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const [isExpanded, setIsExpanded] = useState(false);
+  const composerSetInputRef = useRef(promptController.textInput.setInput);
+  const composerValueRef = useRef(promptController.textInput.value);
+  composerSetInputRef.current = promptController.textInput.setInput;
+  composerValueRef.current = promptController.textInput.value;
+
+  useEffect(() => {
+    const listener = (e: Event) => {
+      const { detail } = e as CustomEvent<ComposerInsertDetail>;
+      const text = detail?.text;
+      if (text === undefined || text === "") {
+        return;
+      }
+      if (detail?.mode === "replace") {
+        composerSetInputRef.current(text);
+      } else {
+        const cur = composerValueRef.current.trim();
+        composerSetInputRef.current(cur ? `${cur}\n\n${text}` : text);
+      }
+      requestAnimationFrame(() => {
+        textareaRef.current?.focus();
+      });
+    };
+    window.addEventListener(COMPOSER_INSERT_EVENT, listener);
+    return () => window.removeEventListener(COMPOSER_INSERT_EVENT, listener);
+  }, []);
 
   const {
     isOpen: isMentionOpen,
